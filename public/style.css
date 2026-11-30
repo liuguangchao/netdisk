@@ -89,6 +89,17 @@ body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; co
 .link-btn.danger { color: var(--danger); }
 .empty-hint { text-align: center; color: var(--muted); padding: 50px 0; }
 
+/* 回收站 */
+.trash-notice { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; border-radius: 9px; padding: 10px 14px; font-size: 13px; line-height: 1.6; margin-bottom: 12px; }
+.trash-head, .trash-row { grid-template-columns: 34px 1fr 150px 100px 170px 150px; }
+.trash-row { height: 56px; border-bottom: 1px solid #f0f1f3; }
+.trash-row:last-child { border-bottom: none; }
+.trash-row.selected { background: #eef2ff; }
+.trash-row:hover { background: #fafbfc; }
+.trash-from { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-time { color: var(--muted); font-size: 12px; }
+.trash-time .left { display: block; color: #ea580c; font-size: 11px; }
+
 /* Admin */
 .admin-panel { padding: 24px; flex: 1; overflow-y: auto; }
 .admin-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; margin-bottom: 20px; }

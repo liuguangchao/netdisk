@@ -138,6 +138,9 @@ function bindNav() {
       navigate(el.dataset.space, gid);
     };
   });
+  document.querySelectorAll('.nav-item[data-trash]').forEach(el => {
+    el.onclick = () => openTrash('personal');
+  });
   document.querySelectorAll('.nav-item[data-admin]').forEach(el => {
     el.onclick = () => openAdmin(el.dataset.admin);
   });
@@ -146,6 +149,13 @@ function bindNav() {
 function activeNav(space, gid) {
   document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
   const sel = document.querySelector('.nav-item[data-space="' + space + '"]' + (gid ? '[data-group-id="' + gid + '"]' : ''));
+  if (sel) sel.classList.add('active');
+}
+function activeTrashNav(mode) {
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+  const sel = mode === 'admin'
+    ? document.querySelector('.nav-item[data-admin="adminTrash"]')
+    : document.querySelector('.nav-item[data-trash="personal"]');
   if (sel) sel.classList.add('active');
 }
 
@@ -163,6 +173,7 @@ async function navigate(space, gid, pathArr) {
   activeNav(space, state.groupId);
   $('currentTitle').textContent = spaceTitle(space, state.groupId);
   $('adminPanel').classList.add('hidden');
+  $('trashPanel').classList.add('hidden');
   $('filePanel').classList.remove('hidden');
   $('newFolderBtn').classList.remove('hidden');
   $('uploadBtn').classList.remove('hidden');
@@ -265,8 +276,8 @@ async function handleAct(act, p) {
   } else if (act === 'preview') {
     openViewer(p);
   } else if (act === 'del') {
-    confirmModal('删除', '确定删除「' + p.split('/').pop() + '」？此操作不可恢复。', async () => {
-      try { await api('/api/delete', { method: 'POST', body: { space: state.space, groupId: state.groupId, path: p } }); toast('已删除'); loadFiles(); }
+    confirmModal('删除', '确定删除「' + p.split('/').pop() + '」？文件会移入「我的垃圾站」，30 天内可在那里恢复。', async () => {
+      try { await api('/api/delete', { method: 'POST', body: { space: state.space, groupId: state.groupId, path: p } }); toast('已移入垃圾站'); loadFiles(); }
       catch (e) { toast(e.message, true); }
     });
   } else if (act === 'rename') {
@@ -357,12 +368,12 @@ $('batchCancelBtn').onclick = () => {
 $('batchDeleteBtn').onclick = () => {
   const n = selected.size;
   if (!n) { toast('请先选择项目', true); return; }
-  confirmModal('批量删除', '确定删除选中的 ' + n + ' 项？此操作不可恢复。', async () => {
+  confirmModal('批量删除', '确定删除选中的 ' + n + ' 项？文件会移入「我的垃圾站」，30 天内可在那里恢复。', async () => {
     try {
       const r = await api('/api/batchDelete', { method: 'POST', body: {
         space: state.space, groupId: state.groupId, paths: Array.from(selected).map(n => state.path.concat([n]).join('/'))
       }});
-      toast('已删除 ' + r.ok + ' 项' + (r.fail ? '，失败 ' + r.fail + ' 项' : ''));
+      toast('已移入垃圾站 ' + r.ok + ' 项' + (r.fail ? '，失败 ' + r.fail + ' 项' : ''));
       selected.clear(); loadFiles();
     } catch (e) { toast(e.message, true); }
   });
@@ -498,13 +509,153 @@ $('newFolderBtn').onclick = () => {
   });
 };
 
+// ---------- 回收站 ----------
+let trashMode = 'personal';       // 'personal' | 'admin'
+let trashSelected = new Set();
+let trashCfg = { personalTtlDays: 30, adminTtlDays: 30, manualToAdminDays: 7 };
+
+function trashApi(path) { return trashMode === 'admin' ? '/api/admin/trash' + path : '/api/trash' + path; }
+function trashSourceLabel(it) {
+  const sp = it.fromSpace === 'public' ? '公共空间' : it.fromSpace === 'personal' ? '个人空间' : '群组空间';
+  return sp + (it.fromPath ? ' / ' + it.fromPath : '');
+}
+function trashDownloadUrl(id) {
+  const u = new URLSearchParams({ area: trashMode, id, token: token });
+  return '/api/trash/download?' + u.toString();
+}
+
+async function openTrash(mode) {
+  trashMode = mode;
+  state.admin = null;
+  trashSelected.clear();
+  activeTrashNav(mode);
+  $('currentTitle').textContent = mode === 'admin' ? '管理员回收站' : '我的垃圾站';
+  $('filePanel').classList.add('hidden');
+  $('adminPanel').classList.add('hidden');
+  $('trashPanel').classList.remove('hidden');
+  $('dropzone').classList.remove('show');
+  $('newFolderBtn').classList.add('hidden');
+  $('uploadBtn').classList.add('hidden');
+  $('trashNotice').innerHTML = mode === 'admin'
+    ? '这里是<b>全站二次回收站</b>：用户 7 天内从个人垃圾站永久删除的文件会转入这里，只有管理员能看到。<b>不占用任何个人空间配额</b>，仅受磁盘容量限制；' + trashCfg.adminTtlDays + ' 天内未恢复将自动永久删除。'
+    : '删除的文件先进入这里，<b>与个人空间共用同一配额</b>；' + trashCfg.personalTtlDays + ' 天未恢复将自动永久删除。入站 ' + trashCfg.manualToAdminDays + ' 天内执行"永久删除"的文件会转入管理员回收站（管理员可恢复）。';
+  await loadTrash();
+}
+
+async function loadTrash() {
+  try {
+    const data = await api(trashApi(''));
+    if (data.config) trashCfg = data.config;
+    if (trashMode === 'personal') {
+      $('trashQuota').textContent = data.quota
+        ? '垃圾站已用 ' + fmtSize(data.used) + ' / 个人配额 ' + fmtSize(data.quota) + '（含个人空间文件）'
+        : '垃圾站已用 ' + fmtSize(data.used);
+    } else {
+      $('trashQuota').textContent = '管理员回收站共 ' + fmtSize(data.used) + '（不占配额，仅受磁盘限制）';
+    }
+    const list = $('trashList');
+    list.innerHTML = '';
+    trashSelected.clear();
+    updateTrashBar();
+    data.items.forEach(it => {
+      const row = document.createElement('div');
+      row.className = 'trash-row';
+      row.dataset.id = it.id;
+      const ops = [];
+      if (it.kind === 'file') ops.push('<a class="link-btn" href="' + trashDownloadUrl(it.id) + '">下载</a>');
+      ops.push('<button class="link-btn" data-act="restore" data-id="' + escAttr(it.id) + '">恢复</button>');
+      ops.push('<button class="link-btn danger" data-act="purge" data-id="' + escAttr(it.id) + '">永久删除</button>');
+      row.innerHTML =
+        '<div class="fsel"><input type="checkbox" class="row-check"></div>' +
+        '<div class="fname"><span class="fico">' + (it.kind === 'dir' ? '📁' : fileIcon(it.name)) + '</span><span class="txt">' + escapeHtml(it.name) + '</span></div>' +
+        '<div class="trash-from" title="' + escAttr(trashSourceLabel(it)) + '">' + escapeHtml(trashSourceLabel(it)) + '</div>' +
+        '<div class="fsize">' + fmtSize(it.size) + '</div>' +
+        '<div class="trash-time">' + fmtTime(trashMode === 'admin' ? (it.adminAt || it.deletedAt) : it.deletedAt) +
+          '<span class="left">' + (it.daysLeft > 0 ? '剩 ' + it.daysLeft + ' 天' : '即将清理') + (trashMode === 'personal' && it.daysLeft <= trashCfg.manualToAdminDays ? ' · 永久删除将转管理员站' : '') + '</span></div>' +
+        '<div class="fops">' + ops.join('') + '</div>';
+      const cb = row.querySelector('.row-check');
+      cb.onclick = ev => ev.stopPropagation();
+      cb.onchange = () => {
+        if (cb.checked) trashSelected.add(it.id); else trashSelected.delete(it.id);
+        row.classList.toggle('selected', cb.checked);
+        updateTrashBar();
+      };
+      row.querySelectorAll('button[data-act]').forEach(b => {
+        b.onclick = ev => {
+          ev.stopPropagation();
+          if (b.dataset.act === 'restore') trashBatch('restore', [b.dataset.id]);
+          else trashBatch('delete', [b.dataset.id]);
+        };
+      });
+      list.appendChild(row);
+    });
+    $('trashEmptyHint').classList.toggle('hidden', data.items.length > 0);
+  } catch (err) { toast(err.message, true); }
+}
+
+function updateTrashBar() {
+  const n = trashSelected.size;
+  $('trashCount').textContent = '已选 ' + n + ' 项';
+  $('trashBatchBar').classList.toggle('has-selection', n > 0);
+  const all = document.querySelectorAll('#trashList .row-check');
+  const selAll = $('trashSelectAll');
+  selAll.checked = all.length > 0 && n === all.length;
+  selAll.indeterminate = n > 0 && n < all.length;
+}
+$('trashSelectAll').onchange = e => {
+  const on = e.target.checked;
+  document.querySelectorAll('#trashList .trash-row').forEach(row => {
+    const cb = row.querySelector('.row-check');
+    cb.checked = on; row.classList.toggle('selected', on);
+    if (on) trashSelected.add(row.dataset.id); else trashSelected.delete(row.dataset.id);
+  });
+  updateTrashBar();
+};
+$('trashCancelBtn').onclick = () => {
+  trashSelected.clear();
+  document.querySelectorAll('#trashList .trash-row').forEach(row => {
+    row.classList.remove('selected'); row.querySelector('.row-check').checked = false;
+  });
+  updateTrashBar();
+};
+
+async function trashBatch(action, ids) {
+  const list = ids || Array.from(trashSelected);
+  if (!list.length) { toast('请先选择项目', true); return; }
+  if (action === 'delete') {
+    confirmModal('永久删除', '确定永久删除选中的 ' + list.length + ' 项？此操作不可恢复' + (trashMode === 'personal' ? '（7 天内删除的会先转入管理员回收站）' : '') + '。', async () => doTrashBatch(action, list));
+  } else {
+    doTrashBatch(action, list);
+  }
+}
+async function doTrashBatch(action, list) {
+  try {
+    const r = await api(trashApi('/' + action), { method: 'POST', body: { ids: list } });
+    if (r.errors && r.errors.length) toast(r.errors[0], true);
+    else toast(action === 'restore' ? '已恢复 ' + r.ok + ' 项' : '已删除 ' + r.ok + ' 项');
+    await loadTrash();
+  } catch (e) { toast(e.message, true); }
+}
+$('trashRestoreBtn').onclick = () => trashBatch('restore');
+$('trashPurgeBtn').onclick = () => trashBatch('delete');
+$('trashEmptyBtn').onclick = () => {
+  confirmModal('清空垃圾站', '确定清空' + (trashMode === 'admin' ? '管理员回收站' : '我的垃圾站') + '的全部内容？此操作不可恢复' + (trashMode === 'personal' ? '（7 天内的会转入管理员回收站）' : '') + '。', async () => {
+    try {
+      const r = await api(trashApi('/empty'), { method: 'POST', body: {} });
+      toast('已清空 ' + r.ok + ' 项'); await loadTrash();
+    } catch (e) { toast(e.message, true); }
+  });
+};
+
 // ---------- Admin ----------
 function adminHead(title) { return '<div class="admin-card"><h2>' + title + '</h2>'; }
 async function openAdmin(which) {
+  if (which === 'adminTrash') return openTrash('admin');
   state.admin = which;
   document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
   document.querySelector('.nav-item[data-admin="' + which + '"]').classList.add('active');
   $('filePanel').classList.add('hidden');
+  $('trashPanel').classList.add('hidden');
   $('dropzone').classList.remove('show');
   $('newFolderBtn').classList.add('hidden');
   $('uploadBtn').classList.add('hidden');

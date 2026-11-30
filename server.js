@@ -12,10 +12,20 @@ const STORAGE_DIR = path.join(ROOT, 'storage');
 const PUBLIC_DIR = path.join(STORAGE_DIR, 'public');
 const PERSONAL_DIR = path.join(STORAGE_DIR, 'personal');
 const GROUP_DIR = path.join(STORAGE_DIR, 'groups');
+const TRASH_DIR = path.join(STORAGE_DIR, 'trash');
+const TRASH_PERSONAL_DIR = path.join(TRASH_DIR, 'personal');
+const TRASH_ADMIN_DIR = path.join(TRASH_DIR, 'admin');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const PORT = process.env.PORT || 3000;
 
-for (const d of [DATA_DIR, PUBLIC_DIR, PERSONAL_DIR, GROUP_DIR, path.join(ROOT, 'public')]) {
+// ---------- 回收站规则（常量） ----------
+const DAY = 24 * 60 * 60 * 1000;
+// 保留天数可用环境变量覆盖（便于测试/自定义）；默认 30/30/7
+const PERSONAL_TRASH_TTL = Number(process.env.TRASH_PERSONAL_DAYS || 30) * DAY;  // 个人垃圾站：默认 30 天未恢复自动永久删除
+const ADMIN_TRASH_TTL = Number(process.env.TRASH_ADMIN_DAYS || 30) * DAY;        // 管理员回收站：默认 30 天未恢复自动永久删除
+const MANUAL_DELETE_TO_ADMIN_DAYS = Number(process.env.TRASH_TO_ADMIN_DAYS || 7); // 入个人垃圾站 N 天内手动永久删除 → 转入管理员回收站
+
+for (const d of [DATA_DIR, PUBLIC_DIR, PERSONAL_DIR, GROUP_DIR, TRASH_PERSONAL_DIR, TRASH_ADMIN_DIR, path.join(ROOT, 'public')]) {
   fs.mkdirSync(d, { recursive: true });
 }
 
@@ -66,12 +76,17 @@ function defaultData() {
       createdAt: Date.now()
     }],
     groups: [],
+    trash: { personal: {}, admin: [] },
     settings: { siteName: '我的网盘', publicUpload: true, publicQuota: 5 * 1024 * 1024 * 1024 }
   };
 }
 let db;
 try { db = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); }
 catch { db = defaultData(); }
+// 兼容旧数据：补齐 trash 结构
+if (!db.trash || typeof db.trash !== 'object') db.trash = {};
+if (!db.trash.personal || typeof db.trash.personal !== 'object') db.trash.personal = {};
+if (!Array.isArray(db.trash.admin)) db.trash.admin = [];
 function save() { fs.writeFileSync(USERS_FILE, JSON.stringify(db, null, 2), 'utf8'); }
 
 // ---------- 组成员关系：user.groups 与 group.members 双向同步 ----------
@@ -212,6 +227,93 @@ function copyRecursive(src, dest) {
     fs.copyFileSync(src, dest);
   }
 }
+// 跨盘/跨设备移动：优先 rename，失败则复制后删除
+function moveRecursive(src, dest) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  try { fs.renameSync(src, dest); return; } catch (e) { if (e.code !== 'EXDEV') throw e; }
+  copyRecursive(src, dest);
+  fs.rmSync(src, { recursive: true, force: true });
+}
+
+// ---------- 回收站辅助 ----------
+function personalTrashItems(userId) { return db.trash.personal[userId] || (db.trash.personal[userId] = []); }
+function trashSizeOf(items) { return (items || []).reduce((s, it) => s + (it.size || 0), 0); }
+// 个人空间"已用" = 个人目录 + 个人垃圾站（共用同一配额）
+function personalUsed(userId) { return dirSize(path.join(PERSONAL_DIR, userId)) + trashSizeOf(db.trash.personal[userId]); }
+function usedFor(space, user, groupId) {
+  if (space === 'personal') return personalUsed(user.id);
+  if (space === 'group') return dirSize(path.join(GROUP_DIR, groupId));
+  return dirSize(PUBLIC_DIR);
+}
+function personalItemDir(userId, id) { return path.join(TRASH_PERSONAL_DIR, userId, id); }
+function adminItemDir(id) { return path.join(TRASH_ADMIN_DIR, id); }
+function itemDataPath(area, item) {
+  return path.join(area === 'admin' ? adminItemDir(item.id) : personalItemDir(item.ownerId, item.id), 'data');
+}
+// 把一个文件或文件夹移入当前用户的个人垃圾站
+function moveToPersonalTrash(user, space, groupId, rel) {
+  const root = spaceRoot(space, user, groupId);
+  const target = resolveSafe(root, rel);
+  if (target === root) throw new Error('不能删除根目录');
+  if (!fs.existsSync(target)) throw new Error('文件不存在');
+  const st = fs.statSync(target);
+  const item = {
+    id: uid('tr'),
+    name: path.basename(target),
+    kind: st.isDirectory() ? 'dir' : 'file',
+    size: calcSize(target),
+    fromSpace: space,
+    fromGroupId: groupId || '',
+    fromPath: rel,
+    deletedAt: Date.now(),
+    ownerId: user.id,
+    ownerName: user.username
+  };
+  // 从非个人空间删除会占用个人垃圾站配额；删除个人空间内的文件只是内部转移，总量不变
+  if (space !== 'personal' && user.quota && personalUsed(user.id) + item.size > user.quota)
+    throw new Error('个人空间配额不足（回收站与个人空间共用配额），无法移入垃圾站');
+  const destDir = personalItemDir(user.id, item.id);
+  fs.mkdirSync(destDir, { recursive: true });
+  moveRecursive(target, path.join(destDir, 'data'));
+  personalTrashItems(user.id).push(item);
+  save();
+  return item;
+}
+// 生成恢复目标的不冲突路径
+function uniqueDest(dest) {
+  if (!fs.existsSync(dest)) return dest;
+  const ext = path.extname(dest);
+  const base = ext ? dest.slice(0, -ext.length) : dest;
+  let i = 1;
+  while (fs.existsSync(base + '(' + i + ')' + ext)) i++;
+  return base + '(' + i + ')' + ext;
+}
+// 定时清理：个人垃圾站 30 天、管理员回收站 30 天
+function cleanupTrash() {
+  const now = Date.now();
+  let changed = false;
+  for (const uid of Object.keys(db.trash.personal)) {
+    const keep = [];
+    for (const it of db.trash.personal[uid]) {
+      if (now - it.deletedAt >= PERSONAL_TRASH_TTL) {
+        try { fs.rmSync(personalItemDir(uid, it.id), { recursive: true, force: true }); } catch {}
+        changed = true;
+      } else keep.push(it);
+    }
+    db.trash.personal[uid] = keep;
+  }
+  const keepAdmin = [];
+  for (const it of db.trash.admin) {
+    if (now - (it.adminAt || it.deletedAt) >= ADMIN_TRASH_TTL) {
+      try { fs.rmSync(adminItemDir(it.id), { recursive: true, force: true }); } catch {}
+      changed = true;
+    } else keepAdmin.push(it);
+  }
+  db.trash.admin = keepAdmin;
+  if (changed) save();
+}
+cleanupTrash();
+setInterval(cleanupTrash, 10 * 60 * 1000).unref();
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -259,7 +361,7 @@ app.get('/api/files', auth, (req, res) => {
     const root = spaceRoot(space, req.user, groupId);
     fs.mkdirSync(root, { recursive: true });
     const target = resolveSafe(root, rel);
-    if (!fs.existsSync(target)) return res.json({ items: [], write: false, quota: quotaFor(space, req.user, groupId), used: dirSize(root) });
+    if (!fs.existsSync(target)) return res.json({ items: [], write: false, quota: quotaFor(space, req.user, groupId), used: usedFor(space, req.user, groupId) });
     if (!fs.statSync(target).isDirectory()) return res.status(400).json({ error: '目标不是文件夹' });
     const items = fs.readdirSync(target, { withFileTypes: true }).map(e => {
       const full = path.join(target, e.name);
@@ -270,7 +372,7 @@ app.get('/api/files', auth, (req, res) => {
       if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
       return a.name.localeCompare(b.name, 'zh-CN');
     });
-    res.json({ items, write: canWrite(space, req.user, groupId), del: canDelete(space, req.user, groupId), quota: quotaFor(space, req.user, groupId), used: dirSize(root) });
+    res.json({ items, write: canWrite(space, req.user, groupId), del: canDelete(space, req.user, groupId), quota: quotaFor(space, req.user, groupId), used: usedFor(space, req.user, groupId) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -287,7 +389,7 @@ app.post('/api/upload', auth, upload.array('files'), (req, res) => {
     fs.mkdirSync(target, { recursive: true });
     const incoming = files.reduce((s, f) => s + f.size, 0);
     const quota = quotaFor(space, req.user, groupId);
-    if (quota && dirSize(root) + incoming > quota) return res.status(413).json({ error: '空间配额不足，请先清理文件或联系管理员' });
+    if (quota && usedFor(space, req.user, groupId) + incoming > quota) return res.status(413).json({ error: '空间配额不足（回收站也占用空间），请先清理垃圾站或联系管理员' });
     let count = 0;
     for (const f of files) {
       const dest = path.join(target, path.basename(decodeName(f.originalname)));
@@ -325,11 +427,8 @@ app.post('/api/delete', auth, (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.body || {};
     if (!canDelete(space, req.user, groupId)) return res.status(403).json({ error: '没有删除权限' });
-    const root = spaceRoot(space, req.user, groupId);
-    const target = resolveSafe(root, rel);
-    if (target === root) return res.status(400).json({ error: '不能删除根目录' });
-    fs.rmSync(target, { recursive: true, force: true });
-    res.json({ ok: true });
+    moveToPersonalTrash(req.user, space, groupId, rel);
+    res.json({ ok: true, trashed: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -357,15 +456,10 @@ app.post('/api/batchDelete', auth, (req, res) => {
     if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
     if (!canDelete(space, req.user, groupId)) return res.status(403).json({ error: '没有删除权限' });
     if (!Array.isArray(paths) || !paths.length) return res.status(400).json({ error: '未选择项目' });
-    const root = spaceRoot(space, req.user, groupId);
     let ok = 0, fail = 0;
     for (const rel of paths) {
-      try {
-        const target = resolveSafe(root, rel);
-        if (target === root) { fail++; continue; }
-        fs.rmSync(target, { recursive: true, force: true });
-        ok++;
-      } catch { fail++; }
+      try { moveToPersonalTrash(req.user, space, groupId, rel); ok++; }
+      catch { fail++; }
     }
     res.json({ ok, fail });
   } catch (e) { res.status(400).json({ error: e.message }); }
@@ -402,8 +496,9 @@ app.post('/api/batchMove', auth, (req, res) => {
     const sameSpace = srcRoot === dstRoot;
     const quota = quotaFor(toSpace, req.user, toGroupId);
     const incoming = paths.reduce((s, rel) => { try { return s + calcSize(resolveSafe(srcRoot, rel)); } catch { return s; } }, 0);
-    if (quota && (space !== toSpace ? dirSize(dstRoot) : dirSize(dstRoot) - incoming) + incoming > quota)
-      return res.status(413).json({ error: '目标空间配额不足，请先清理文件或联系管理员' });
+    const destUsed = usedFor(toSpace, req.user, toGroupId);
+    if (quota && (space !== toSpace ? destUsed : destUsed - incoming) + incoming > quota)
+      return res.status(413).json({ error: '目标空间配额不足（回收站也占用空间），请先清理文件或联系管理员' });
     let ok = 0, fail = 0; const errors = [];
     for (const rel of paths) {
       const src = resolveSafe(srcRoot, rel);
@@ -437,8 +532,8 @@ app.post('/api/batchCopy', auth, (req, res) => {
     const sameSpace = srcRoot === dstRoot;
     const quota = quotaFor(toSpace, req.user, toGroupId);
     const incoming = paths.reduce((s, rel) => { try { return s + calcSize(resolveSafe(srcRoot, rel)); } catch { return s; } }, 0);
-    if (quota && dirSize(dstRoot) + incoming > quota)
-      return res.status(413).json({ error: '目标空间配额不足，请先清理文件或联系管理员' });
+    if (quota && usedFor(toSpace, req.user, toGroupId) + incoming > quota)
+      return res.status(413).json({ error: '目标空间配额不足（回收站也占用空间），请先清理文件或联系管理员' });
     let ok = 0, fail = 0; const errors = [];
     for (const rel of paths) {
       const src = resolveSafe(srcRoot, rel);
@@ -500,6 +595,184 @@ app.post('/api/batchDownload', auth, (req, res) => {
       else archive.file(abs, { name });
     }
     archive.finalize();
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// ---------- 回收站 ----------
+function trashConfig() {
+  return {
+    personalTtlDays: PERSONAL_TRASH_TTL / DAY,
+    adminTtlDays: ADMIN_TRASH_TTL / DAY,
+    manualToAdminDays: MANUAL_DELETE_TO_ADMIN_DAYS
+  };
+}
+// 格式化垃圾站条目给前端：计算剩余天数
+function presentTrashItem(it, area) {
+  const ts = area === 'admin' ? (it.adminAt || it.deletedAt) : it.deletedAt;
+  const ttl = area === 'admin' ? ADMIN_TRASH_TTL : PERSONAL_TRASH_TTL;
+  const leftMs = Math.max(0, ttl - (Date.now() - ts));
+  return {
+    id: it.id, name: it.name, kind: it.kind, size: it.size,
+    fromSpace: it.fromSpace, fromGroupId: it.fromGroupId || '', fromPath: it.fromPath || it.name,
+    ownerId: it.ownerId, ownerName: it.ownerName,
+    deletedAt: it.deletedAt, adminAt: it.adminAt || null,
+    daysLeft: Math.ceil(leftMs / DAY)
+  };
+}
+// 还原单个条目到原空间
+function restoreOne(item, area, actor) {
+  const src = itemDataPath(area, item);
+  if (!fs.existsSync(src)) return { ok: false, error: '文件已不存在' };
+  const targetUser = db.users.find(u => u.id === item.ownerId) || actor;
+  let root;
+  try { root = spaceRoot(item.fromSpace, targetUser, item.fromGroupId); }
+  catch { return { ok: false, error: '原位置已不可用' }; }
+  if (actor.role !== 'admin' && !canWrite(item.fromSpace, actor, item.fromGroupId))
+    return { ok: false, error: '没有恢复到目标空间的权限' };
+  const quota = quotaFor(item.fromSpace, targetUser, item.fromGroupId);
+  // 从个人垃圾站还原回同一用户的个人空间：总量不变，不重复计配额
+  const samePersonal = area === 'personal' && item.fromSpace === 'personal' && targetUser.id === item.ownerId;
+  const projected = usedFor(item.fromSpace, targetUser, item.fromGroupId) + (samePersonal ? 0 : item.size);
+  if (quota && projected > quota) return { ok: false, error: '目标空间配额不足' };
+  fs.mkdirSync(root, { recursive: true });
+  const dest = uniqueDest(resolveSafe(root, item.fromPath || item.name));
+  moveRecursive(src, dest);
+  return { ok: true };
+}
+// 对单个个人垃圾站条目执行永久删除：7 天内转入管理员回收站，否则彻底删除
+function purgePersonalOne(item, user) {
+  const dir = personalItemDir(user.id, item.id);
+  if (Date.now() - item.deletedAt <= MANUAL_DELETE_TO_ADMIN_DAYS * DAY) {
+    // 转入管理员回收站（不占个人配额）
+    const destDir = adminItemDir(item.id);
+    if (fs.existsSync(destDir)) fs.rmSync(destDir, { recursive: true, force: true });
+    moveRecursive(dir, destDir);
+    const adminItem = Object.assign({}, item, { adminAt: Date.now() });
+    db.trash.admin.push(adminItem);
+  } else {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 我的垃圾站列表
+app.get('/api/trash', auth, (req, res) => {
+  cleanupTrash();
+  const items = personalTrashItems(req.user.id);
+  const list = items.slice().sort((a, b) => b.deletedAt - a.deletedAt).map(it => presentTrashItem(it, 'personal'));
+  res.json({ items: list, used: trashSizeOf(items), quota: req.user.quota, config: trashConfig() });
+});
+// 批量恢复（我的垃圾站）
+app.post('/api/trash/restore', auth, (req, res) => {
+  try {
+    const { ids = [] } = req.body || {};
+    const items = personalTrashItems(req.user.id);
+    let ok = 0, fail = 0; const errors = [];
+    for (const id of ids) {
+      const idx = items.findIndex(x => x.id === id);
+      if (idx < 0) { fail++; continue; }
+      const r = restoreOne(items[idx], 'personal', req.user);
+      if (r.ok) { items.splice(idx, 1); ok++; }
+      else { fail++; errors.push((items[idx].name || '') + '：' + r.error); }
+    }
+    if (ok) save();
+    res.json({ ok, fail, errors: errors.slice(0, 10) });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+// 批量永久删除（我的垃圾站）：7 天内转入管理员回收站
+app.post('/api/trash/delete', auth, (req, res) => {
+  try {
+    const { ids = [] } = req.body || {};
+    const items = personalTrashItems(req.user.id);
+    let ok = 0, fail = 0;
+    for (const id of ids) {
+      const idx = items.findIndex(x => x.id === id);
+      if (idx < 0) { fail++; continue; }
+      try { purgePersonalOne(items[idx], req.user); items.splice(idx, 1); ok++; }
+      catch { fail++; }
+    }
+    if (ok) save();
+    res.json({ ok, fail });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+// 清空我的垃圾站
+app.post('/api/trash/empty', auth, (req, res) => {
+  try {
+    const items = personalTrashItems(req.user.id);
+    let ok = 0;
+    for (const item of items.slice()) {
+      try { purgePersonalOne(item, req.user); ok++; } catch {}
+    }
+    db.trash.personal[req.user.id] = [];
+    save();
+    res.json({ ok });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+// 下载垃圾站中的单个文件
+app.get('/api/trash/download', auth, (req, res) => {
+  try {
+    const { area = 'personal', id } = req.query;
+    let item;
+    if (area === 'admin') {
+      if (req.user.role !== 'admin') return res.status(403).json({ error: '需要管理员权限' });
+      item = db.trash.admin.find(x => x.id === id);
+    } else {
+      item = personalTrashItems(req.user.id).find(x => x.id === id);
+    }
+    if (!item) return res.status(404).json({ error: '文件不存在' });
+    const target = itemDataPath(area, item);
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return res.status(400).json({ error: '仅文件可下载，文件夹请先恢复' });
+    res.download(target, item.name);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// 管理员回收站列表
+app.get('/api/admin/trash', auth, adminOnly, (req, res) => {
+  cleanupTrash();
+  const list = db.trash.admin.slice().sort((a, b) => (b.adminAt || b.deletedAt) - (a.adminAt || a.deletedAt)).map(it => presentTrashItem(it, 'admin'));
+  res.json({ items: list, used: trashSizeOf(db.trash.admin), config: trashConfig() });
+});
+// 批量恢复（管理员回收站）——还原给原所有者
+app.post('/api/admin/trash/restore', auth, adminOnly, (req, res) => {
+  try {
+    const { ids = [] } = req.body || {};
+    let ok = 0, fail = 0; const errors = [];
+    for (const id of ids) {
+      const idx = db.trash.admin.findIndex(x => x.id === id);
+      if (idx < 0) { fail++; continue; }
+      const item = db.trash.admin[idx];
+      const r = restoreOne(item, 'admin', req.user);
+      if (r.ok) { db.trash.admin.splice(idx, 1); ok++; }
+      else { fail++; errors.push((item.name || '') + '：' + r.error); }
+    }
+    if (ok) save();
+    res.json({ ok, fail, errors: errors.slice(0, 10) });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+// 批量永久删除（管理员回收站）
+app.post('/api/admin/trash/delete', auth, adminOnly, (req, res) => {
+  try {
+    const { ids = [] } = req.body || {};
+    let ok = 0, fail = 0;
+    for (const id of ids) {
+      const idx = db.trash.admin.findIndex(x => x.id === id);
+      if (idx < 0) { fail++; continue; }
+      try { fs.rmSync(adminItemDir(id), { recursive: true, force: true }); db.trash.admin.splice(idx, 1); ok++; }
+      catch { fail++; }
+    }
+    if (ok) save();
+    res.json({ ok, fail });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+// 清空管理员回收站
+app.post('/api/admin/trash/empty', auth, adminOnly, (req, res) => {
+  try {
+    let ok = 0;
+    for (const item of db.trash.admin.slice()) {
+      try { fs.rmSync(adminItemDir(item.id), { recursive: true, force: true }); ok++; } catch {}
+    }
+    db.trash.admin = [];
+    save();
+    res.json({ ok });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -565,7 +838,7 @@ app.get('/api/preview', auth, (req, res) => {
 
 // ---------- 管理员：用户 ----------
 app.get('/api/admin/users', auth, adminOnly, (req, res) => {
-  const users = db.users.map(u => ({ ...publicUser(u), used: dirSize(path.join(PERSONAL_DIR, u.id)) }));
+  const users = db.users.map(u => ({ ...publicUser(u), used: personalUsed(u.id), trashUsed: trashSizeOf(db.trash.personal[u.id]) }));
   res.json({ users, groups: db.groups.map(g => ({ id: g.id, name: g.name })) });
 });
 app.post('/api/admin/user', auth, adminOnly, (req, res) => {
@@ -608,6 +881,8 @@ app.delete('/api/admin/user/:id', auth, adminOnly, (req, res) => {
   db.users.splice(idx, 1);
   for (const g of db.groups) g.members = (g.members || []).filter(id => id !== req.params.id);
   fs.rmSync(path.join(PERSONAL_DIR, req.params.id), { recursive: true, force: true });
+  fs.rmSync(path.join(TRASH_PERSONAL_DIR, req.params.id), { recursive: true, force: true });
+  delete db.trash.personal[req.params.id];
   for (const [t, uid] of sessions) if (uid === req.params.id) sessions.delete(t);
   save();
   res.json({ ok: true });

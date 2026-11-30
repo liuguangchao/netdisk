@@ -35,11 +35,13 @@
       <div class="nav-label">空间</div>
       <a class="nav-item active" data-space="public"><span class="ico">🌐</span>公共空间</a>
       <a class="nav-item" data-space="personal"><span class="ico">👤</span>个人空间</a>
+      <a class="nav-item" data-trash="personal"><span class="ico">🗑️</span>我的垃圾站</a>
       <div class="nav-label" id="groupLabel">我的群组</div>
       <div id="groupNav"></div>
       <div class="nav-label" id="adminLabel">管理</div>
       <a class="nav-item" data-admin="users"><span class="ico">👥</span>用户管理</a>
       <a class="nav-item" data-admin="groups"><span class="ico">🗂️</span>群组管理</a>
+      <a class="nav-item" data-admin="adminTrash"><span class="ico">♻️</span>管理员回收站</a>
       <a class="nav-item" data-admin="settings"><span class="ico">⚙️</span>系统设置</a>
       <a class="nav-item" data-admin="password"><span class="ico">🔑</span>修改密码</a>
     </nav>
@@ -85,6 +87,28 @@
         <div id="fileList" class="file-list"></div>
       </div>
       <div id="emptyHint" class="empty-hint">这里还没有文件，上传或新建文件夹开始吧</div>
+    </div>
+
+    <div id="trashPanel" class="file-panel hidden">
+      <div id="trashNotice" class="trash-notice"></div>
+      <div class="quota-bar" id="trashQuota"></div>
+      <div class="batch-bar" id="trashBatchBar">
+        <label class="toggle"><input type="checkbox" id="trashSelectAll"> 全选</label>
+        <span class="batch-count" id="trashCount">已选 0 项</span>
+        <div class="batch-actions">
+          <button class="btn-ghost btn-sm" id="trashRestoreBtn">↩ 恢复</button>
+          <button class="btn-danger" id="trashPurgeBtn">永久删除</button>
+          <button class="btn-danger" id="trashEmptyBtn">清空垃圾站</button>
+          <button class="btn-ghost btn-sm" id="trashCancelBtn">取消选择</button>
+        </div>
+      </div>
+      <div class="file-table">
+        <div class="file-head trash-head">
+          <span></span><span>名称</span><span>原位置</span><span>大小</span><span>删除/转入时间</span><span>操作</span>
+        </div>
+        <div id="trashList" class="file-list"></div>
+      </div>
+      <div id="trashEmptyHint" class="empty-hint">垃圾站是空的</div>
     </div>
   </main>
 </div>
