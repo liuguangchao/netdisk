@@ -280,6 +280,21 @@ function adminOnly(req, res, next) {
   if (req.user.role !== 'admin') return res.status(403).json({ error: '需要管理员权限' });
   next();
 }
+// 管理员可通过 ownerId 代理访问指定用户的个人空间（完全管理权限）。
+// 仅管理员生效：普通用户即使传 ownerId 也只作用于自己的空间，防止越权。
+// 仅挂在个人空间相关路由上；这些路由内部不依赖 req.user.role 做管理员判断。
+function authAsActor(req, res, next) {
+  auth(req, res, () => {
+    if (req.user.role === 'admin') {
+      const ownerId = (req.query && req.query.ownerId) || (req.body && req.body.ownerId);
+      if (ownerId) {
+        const target = db.users.find(u => u.id === ownerId);
+        if (target) req.user = target;  // 目标不存在则保持管理员本人
+      }
+    }
+    next();
+  });
+}
 
 function resolveSafe(root, rel) {
   const target = path.resolve(root, rel || '.');
@@ -480,7 +495,7 @@ app.get('/api/spaces', auth, (req, res) => {
   res.json({ public: true, personal: true, groups });
 });
 
-app.get('/api/files', auth, (req, res) => {
+app.get('/api/files', authAsActor, (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.query;
     if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
@@ -503,7 +518,7 @@ app.get('/api/files', auth, (req, res) => {
 });
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024, files: 100 } });
-app.post('/api/upload', auth, upload.array('files'), (req, res) => {
+app.post('/api/upload', authAsActor, upload.array('files'), (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.body || {};
     if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
@@ -526,7 +541,7 @@ app.post('/api/upload', auth, upload.array('files'), (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-app.get('/api/download', auth, (req, res) => {
+app.get('/api/download', authAsActor, (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.query;
     const root = spaceRoot(space, req.user, groupId);
@@ -536,7 +551,7 @@ app.get('/api/download', auth, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-app.post('/api/mkdir', auth, (req, res) => {
+app.post('/api/mkdir', authAsActor, (req, res) => {
   try {
     const { space, groupId = '', path: rel = '', name } = req.body || {};
     if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有权限' });
@@ -549,7 +564,7 @@ app.post('/api/mkdir', auth, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-app.post('/api/delete', auth, (req, res) => {
+app.post('/api/delete', authAsActor, (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.body || {};
     if (!canDelete(space, req.user, groupId)) return res.status(403).json({ error: '没有删除权限' });
@@ -558,7 +573,7 @@ app.post('/api/delete', auth, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-app.post('/api/rename', auth, (req, res) => {
+app.post('/api/rename', authAsActor, (req, res) => {
   try {
     const { space, groupId = '', from, to } = req.body || {};
     if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有权限' });
@@ -576,7 +591,7 @@ app.post('/api/rename', auth, (req, res) => {
 });
 
 // ---------- 批量操作 ----------
-app.post('/api/batchDelete', auth, (req, res) => {
+app.post('/api/batchDelete', authAsActor, (req, res) => {
   try {
     const { space, groupId = '', paths = [] } = req.body || {};
     if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
@@ -603,7 +618,7 @@ app.get('/api/targets', auth, (req, res) => {
 });
 
 // 跨空间移动：从源空间移到目标空间（个人 / 公共 / 组 互移）
-app.post('/api/batchMove', auth, (req, res) => {
+app.post('/api/batchMove', authAsActor, (req, res) => {
   try {
     const {
       space, groupId = '', paths = [],
@@ -640,7 +655,7 @@ app.post('/api/batchMove', auth, (req, res) => {
 });
 
 // 跨空间复制：从源空间复制到目标空间（源不动）
-app.post('/api/batchCopy', auth, (req, res) => {
+app.post('/api/batchCopy', authAsActor, (req, res) => {
   try {
     const {
       space, groupId = '', paths = [],
@@ -677,7 +692,7 @@ app.post('/api/batchCopy', auth, (req, res) => {
 });
 
 // 批量下载：把选中的文件/文件夹打包成 ZIP 流式下载
-app.post('/api/batchDownload', auth, (req, res) => {
+app.post('/api/batchDownload', authAsActor, (req, res) => {
   try {
     const { space, groupId = '', paths = [] } = req.body || {};
     if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
@@ -906,7 +921,7 @@ app.post('/api/admin/trash/empty', auth, adminOnly, (req, res) => {
 });
 
 // 列出空间内所有文件夹（供批量移动选择目标）
-app.get('/api/folders', auth, (req, res) => {
+app.get('/api/folders', authAsActor, (req, res) => {
   try {
     const { space, groupId = '' } = req.query;
     if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
@@ -958,7 +973,7 @@ function streamPreview(req, res, target, type) {
   res.writeHead(200, Object.assign({}, headers, { 'Content-Length': size }));
   fs.createReadStream(target).pipe(res);
 }
-app.get('/api/preview', auth, (req, res) => {
+app.get('/api/preview', authAsActor, (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.query;
     const root = spaceRoot(space, req.user, groupId);

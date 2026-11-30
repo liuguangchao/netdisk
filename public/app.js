@@ -4,8 +4,9 @@ let token = localStorage.getItem('nd_token') || '';
 let me = null;
 let settings = null;
 let groups = [];
-let state = { space: 'public', groupId: '', path: [], admin: null };
+let state = { space: 'public', groupId: '', path: [], admin: null, ownerId: '' };
 let selected = new Set();
+let allUsers = []; // 管理员可见的用户列表，供"查看他人个人空间"下拉使用
 
 function isImage(name) { return ['jpg','jpeg','png','gif','webp','bmp','svg'].includes((name.split('.').pop() || '').toLowerCase()); }
 function isPreviewable(name) {
@@ -13,12 +14,17 @@ function isPreviewable(name) {
     'pdf','txt','md','csv','json','xml','log','ini','yaml','yml','html','htm',
     'doc','docx','xls','xlsx','ppt','pptx'].includes((name.split('.').pop() || '').toLowerCase());
 }
+function addOwnerParam(u) {
+  if (state.space === 'personal' && state.ownerId) u.set('ownerId', state.ownerId);
+  return u;
+}
 function previewUrl(p) {
   const u = new URLSearchParams();
   u.set('space', state.space);
   if (state.groupId) u.set('groupId', state.groupId);
   u.set('path', p);
   u.set('token', token);
+  addOwnerParam(u);
   return '/api/preview?' + u.toString();
 }
 function downloadUrl(p) {
@@ -27,6 +33,7 @@ function downloadUrl(p) {
   if (state.groupId) u.set('groupId', state.groupId);
   u.set('path', p);
   u.set('token', token);
+  addOwnerParam(u);
   return '/api/download?' + u.toString();
 }
 
@@ -52,8 +59,32 @@ function toast(msg, err) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
 }
+// 管理员查看他人个人空间时，文件类接口需带上 ownerId（后端据此代理到目标用户空间）。
+// 用白名单限定，避免影响管理接口。
+const OWNER_AWARE_APIS = ['/api/files', '/api/upload', '/api/download', '/api/mkdir', '/api/delete',
+  '/api/rename', '/api/batchDelete', '/api/batchMove', '/api/batchCopy', '/api/batchDownload',
+  '/api/folders', '/api/preview'];
+function withOwnerId(url, opts) {
+  if (state.space !== 'personal' || !state.ownerId) return;
+  if (!OWNER_AWARE_APIS.some(x => url.indexOf(x) === 0)) return;
+  if (opts.body instanceof FormData) {
+    opts.body.append('ownerId', state.ownerId);
+  } else if (opts.body) {
+    if (typeof opts.body === 'string') {
+      try { const o = JSON.parse(opts.body); o.ownerId = state.ownerId; opts.body = JSON.stringify(o); } catch {}
+    } else {
+      opts.body.ownerId = state.ownerId;
+    }
+  } else {
+    // GET 请求：把 ownerId 追加到 query
+    url = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'ownerId=' + encodeURIComponent(state.ownerId);
+  }
+  return url;
+}
 async function api(url, opts = {}) {
   opts.headers = Object.assign({}, opts.headers, { 'X-Token': token });
+  const newUrl = withOwnerId(url, opts);
+  if (newUrl) url = newUrl;
   if (opts.body && !(opts.body instanceof FormData)) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(opts.body);
@@ -149,6 +180,15 @@ function bindNav() {
   document.querySelectorAll('.nav-item[data-account]').forEach(el => {
     el.onclick = () => openAdmin(el.dataset.account);
   });
+  const vsel = $('viewUserSelect');
+  if (vsel && !vsel._bound) {
+    vsel._bound = true;
+    vsel.onchange = () => {
+      // 选自己 → ownerId 置空（走本人空间）；选他人 → 传其 id
+      const oid = (vsel.value && vsel.value !== me.id) ? vsel.value : '';
+      navigate('personal', '', [], oid);
+    };
+  }
 }
 
 function activeNav(space, gid) {
@@ -171,12 +211,42 @@ function spaceTitle(space, gid) {
   return g ? g.name : '群组空间';
 }
 
-async function navigate(space, gid, pathArr) {
+// 管理员在个人空间顶部的"查看用户"下拉：切换查看/管理任意用户的个人空间
+async function updateViewUserSelect() {
+  const sel = $('viewUserSelect');
+  if (!sel) return;
+  if (state.space !== 'personal' || !me || me.role !== 'admin') {
+    sel.classList.add('hidden');
+    return;
+  }
+  try {
+    if (!allUsers.length) {
+      const data = await api('/api/admin/users');
+      allUsers = data.users || [];
+    }
+    const meId = me.id;
+    // 第一项固定为"我的个人空间"，其余为其他用户
+    let opts = '<option value="' + escAttr(meId) + '">我的个人空间（' + escapeHtml(me.username) + '）</option>';
+    for (const u of allUsers) {
+      if (u.id === meId) continue;
+      opts += '<option value="' + escAttr(u.id) + '">' + escapeHtml(u.username) +
+        (u.role === 'admin' ? '（管理员）' : '') + '</option>';
+    }
+    sel.innerHTML = opts;
+    sel.value = state.ownerId || meId;
+    sel.classList.remove('hidden');
+  } catch (e) { sel.classList.add('hidden'); }
+}
+
+async function navigate(space, gid, pathArr, ownerId) {
   state.space = space;
   state.groupId = gid || '';
   state.path = pathArr || [];
+  // 仅管理员在个人空间可指定 ownerId；离开个人空间自动清空
+  state.ownerId = (space === 'personal' && me && me.role === 'admin' && ownerId) ? ownerId : '';
   activeNav(space, state.groupId);
   $('currentTitle').textContent = spaceTitle(space, state.groupId);
+  await updateViewUserSelect();
   $('adminPanel').classList.add('hidden');
   $('trashPanel').classList.add('hidden');
   $('filePanel').classList.remove('hidden');
@@ -236,7 +306,7 @@ async function loadFiles() {
         updateBatchBar();
       };
       row.querySelector('.fname').onclick = () => {
-        if (isDir) navigate(state.space, state.groupId, state.path.concat([it.name]));
+        if (isDir) navigate(state.space, state.groupId, state.path.concat([it.name]), state.ownerId);
         else if (previewable) openViewer(p);
       };
       row.querySelectorAll('button[data-act]').forEach(b => {
@@ -270,7 +340,7 @@ function renderBreadcrumb() {
   bc.querySelectorAll('a').forEach(a => {
     a.onclick = () => {
       const idx = Number(a.dataset.idx);
-      navigate(state.space, state.groupId, idx < 0 ? [] : state.path.slice(0, idx + 1));
+      navigate(state.space, state.groupId, idx < 0 ? [] : state.path.slice(0, idx + 1), state.ownerId);
     };
   });
 }
@@ -564,10 +634,10 @@ $('batchDownloadBtn').onclick = async () => {
     const res = await fetch('/api/batchDownload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Token': token },
-      body: JSON.stringify({
+      body: JSON.stringify(Object.assign({
         space: state.space, groupId: state.groupId,
         paths: Array.from(selected).map(x => state.path.concat([x]).join('/'))
-      })
+      }, state.space === 'personal' && state.ownerId ? { ownerId: state.ownerId } : {}))
     });
     if (!res.ok) {
       let msg = '打包失败';
