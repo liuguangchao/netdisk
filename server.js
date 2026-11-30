@@ -47,12 +47,21 @@ const MIME = {
   webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', ico: 'image/x-icon',
   mp4: 'video/mp4', webm: 'video/webm', ogg: 'video/ogg', mov: 'video/quicktime', mkv: 'video/x-matroska',
   mp3: 'audio/mpeg', wav: 'audio/wav', flac: 'audio/flac', aac: 'audio/aac', m4a: 'audio/mp4',
-  pdf: 'application/pdf', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8'
+  pdf: 'application/pdf', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8',
+  csv: 'text/csv; charset=utf-8', json: 'application/json; charset=utf-8', xml: 'application/xml; charset=utf-8',
+  log: 'text/plain; charset=utf-8', ini: 'text/plain; charset=utf-8', yaml: 'text/plain; charset=utf-8', yml: 'text/plain; charset=utf-8',
+  html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls: 'application/vnd.ms-excel',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ppt: 'application/vnd.ms-powerpoint',
+  doc: 'application/msword'
 };
 function mimeOf(file) { return MIME[(file.split('.').pop() || '').toLowerCase()] || 'application/octet-stream'; }
 function isPreviewable(name) {
   const ext = (name.split('.').pop() || '').toLowerCase();
-  return ['jpg','jpeg','png','gif','webp','bmp','svg','mp4','webm','ogg','mov','mkv','mp3','wav','flac','aac','m4a','pdf','txt','md'].includes(ext);
+  return ['jpg','jpeg','png','gif','webp','bmp','svg','mp4','webm','ogg','mov','mkv','mp3','wav','flac','aac','m4a',
+    'pdf','txt','md','csv','json','xml','log','ini','yaml','yml','html','htm',
+    'doc','docx','xls','xlsx','ppt','pptx'].includes(ext);
 }
 function decodeName(name) {
   try {
@@ -802,40 +811,60 @@ app.get('/api/folders', auth, (req, res) => {
 });
 
 // ---------- 在线预览（支持 Range，可拖动播放视频） ----------
+// 公共：把本地文件按 Range 流式输出（普通空间 / 回收站共用）
+function streamPreview(req, res, target, type) {
+  const size = fs.statSync(target).size;
+  const range = req.headers.range;
+  const headers = {
+    'Content-Type': type,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=3600',
+    'X-Content-Type-Options': 'nosniff'
+  };
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    if (m) {
+      let start = m[1] ? parseInt(m[1], 10) : 0;
+      let end = m[2] ? parseInt(m[2], 10) : size - 1;
+      if (isNaN(start) || start >= size) {
+        res.writeHead(416, { 'Content-Range': 'bytes */' + size });
+        return res.end();
+      }
+      end = Math.min(end, size - 1);
+      res.writeHead(206, Object.assign({}, headers, {
+        'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
+        'Content-Length': (end - start + 1)
+      }));
+      return fs.createReadStream(target, { start, end }).pipe(res);
+    }
+  }
+  res.writeHead(200, Object.assign({}, headers, { 'Content-Length': size }));
+  fs.createReadStream(target).pipe(res);
+}
 app.get('/api/preview', auth, (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.query;
     const root = spaceRoot(space, req.user, groupId);
     const target = resolveSafe(root, rel);
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return res.status(404).send('文件不存在');
-    const size = fs.statSync(target).size;
-    const type = mimeOf(target);
-    const range = req.headers.range;
-    const headers = {
-      'Content-Type': type,
-      'Accept-Ranges': 'bytes',
-      'Cache-Control': 'private, max-age=3600',
-      'X-Content-Type-Options': 'nosniff'
-    };
-    if (range) {
-      const m = /bytes=(\d*)-(\d*)/.exec(range);
-      if (m) {
-        let start = m[1] ? parseInt(m[1], 10) : 0;
-        let end = m[2] ? parseInt(m[2], 10) : size - 1;
-        if (isNaN(start) || start >= size) {
-          res.writeHead(416, { 'Content-Range': 'bytes */' + size });
-          return res.end();
-        }
-        end = Math.min(end, size - 1);
-        res.writeHead(206, Object.assign({}, headers, {
-          'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
-          'Content-Length': (end - start + 1)
-        }));
-        return fs.createReadStream(target, { start, end }).pipe(res);
-      }
+    streamPreview(req, res, target, mimeOf(target));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+// 回收站文件预览（个人 / 管理员回收站，复用同一套 Range 逻辑）
+app.get('/api/trash/preview', auth, (req, res) => {
+  try {
+    const { area = 'personal', id } = req.query;
+    let item;
+    if (area === 'admin') {
+      if (req.user.role !== 'admin') return res.status(403).json({ error: '需要管理员权限' });
+      item = db.trash.admin.find(x => x.id === id);
+    } else {
+      item = personalTrashItems(req.user.id).find(x => x.id === id);
     }
-    res.writeHead(200, Object.assign({}, headers, { 'Content-Length': size }));
-    fs.createReadStream(target).pipe(res);
+    if (!item) return res.status(404).json({ error: '文件不存在' });
+    const target = itemDataPath(area, item);
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return res.status(400).json({ error: '仅文件可预览，文件夹请先恢复' });
+    streamPreview(req, res, target, mimeOf(item.name));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 

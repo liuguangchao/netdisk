@@ -138,6 +138,29 @@ table.grid th { color: var(--muted); font-weight: 500; background: #fafbfc; }
 .viewer-body img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; }
 .viewer-body video { max-width: 100%; max-height: 100%; }
 .viewer-body audio { width: min(560px, 90vw); }
+.viewer-text { color: #ddd; max-width: 100%; max-height: 100%; overflow: auto; font-size: 13px; white-space: pre-wrap; word-break: break-all; }
+.viewer-tip { color: #e5e7eb; text-align: center; padding: 60px 20px; font-size: 14px; line-height: 1.9; }
+.viewer-tip .tip-ico { font-size: 42px; margin-bottom: 12px; }
+/* Word 文档：白色纸张样式 */
+.viewer-doc { background: #fff; color: #1f2329; width: min(820px, 96%); max-height: 100%; overflow: auto; padding: 44px 56px; border-radius: 4px; font-size: 14px; line-height: 1.75; box-shadow: 0 4px 30px rgba(0,0,0,.3); }
+.viewer-doc h1, .viewer-doc h2, .viewer-doc h3 { margin: 1em 0 .5em; }
+.viewer-doc table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+.viewer-doc td, .viewer-doc th { border: 1px solid #d1d5db; padding: 6px 10px; }
+.viewer-doc img { max-width: 100%; }
+/* Excel 表格：viewer-body 改为纵向排列，tabs 在上表格在下 */
+.viewer-body:has(.sheet-tabs) { flex-direction: column; justify-content: flex-start; padding-top: 12px; }
+.sheet-tabs { width: 96%; display: flex; gap: 4px; padding: 0 0 8px; overflow-x: auto; flex-shrink: 0; }
+.sheet-tab { background: rgba(255,255,255,.12); color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.sheet-tab.active { background: var(--primary); }
+.sheet-wrap { background: #fff; width: 96%; flex: 1; min-height: 0; overflow: auto; border-radius: 4px; }
+.sheet-wrap table { border-collapse: collapse; font-size: 13px; color: #1f2329; }
+.sheet-wrap td, .sheet-wrap th { border: 1px solid #d1d5db; padding: 5px 9px; white-space: nowrap; }
+.sheet-wrap th { background: #f3f4f6; position: sticky; top: 0; }
+/* PPT 幻灯片文字 */
+.ppt-wrap { width: min(820px, 96%); max-height: 100%; overflow: auto; }
+.ppt-slide { background: #fff; color: #1f2329; border-radius: 6px; padding: 24px 30px; margin-bottom: 16px; min-height: 120px; box-shadow: 0 3px 18px rgba(0,0,0,.25); }
+.ppt-no { color: var(--primary); font-weight: 600; font-size: 12px; margin-bottom: 12px; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; }
+.ppt-line { font-size: 14px; line-height: 1.7; padding: 2px 0; }
 
 /* Toast & Modal */
 .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #1f2937; color: #fff; padding: 10px 20px; border-radius: 8px; z-index: 100; box-shadow: 0 6px 24px rgba(0,0,0,.2); }

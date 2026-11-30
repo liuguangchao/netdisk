@@ -9,7 +9,9 @@ let selected = new Set();
 
 function isImage(name) { return ['jpg','jpeg','png','gif','webp','bmp','svg'].includes((name.split('.').pop() || '').toLowerCase()); }
 function isPreviewable(name) {
-  return ['jpg','jpeg','png','gif','webp','bmp','svg','mp4','webm','ogg','mov','mkv','mp3','wav','flac','aac','m4a','pdf','txt','md'].includes((name.split('.').pop() || '').toLowerCase());
+  return ['jpg','jpeg','png','gif','webp','bmp','svg','mp4','webm','ogg','mov','mkv','mp3','wav','flac','aac','m4a',
+    'pdf','txt','md','csv','json','xml','log','ini','yaml','yml','html','htm',
+    'doc','docx','xls','xlsx','ppt','pptx'].includes((name.split('.').pop() || '').toLowerCase());
 }
 function previewUrl(p) {
   const u = new URLSearchParams();
@@ -293,16 +295,21 @@ async function handleAct(act, p) {
   }
 }
 
-// ---------- Viewer：图片大图 / 视频音频在线播放 ----------
-function openViewer(p) {
-  const name = p.split('/').pop();
-  const url = previewUrl(p);
+// ---------- Viewer：图片 / 音视频 / PDF / 文档在线预览 ----------
+// source 可选：{ url, downloadUrl, name } —— 回收站文件预览时传入，普通文件留空
+function openViewer(p, source) {
+  const name = source ? source.name : p.split('/').pop();
+  const url = source ? source.url : previewUrl(p);
+  const dlUrl = source ? source.downloadUrl : downloadUrl(p);
+  const ext = (name.split('.').pop() || '').toLowerCase();
   $('viewerTitle').textContent = name;
   const dl = $('viewerDownload');
-  dl.href = downloadUrl(p);
+  dl.href = dlUrl;
   dl.setAttribute('download', name);
   const body = $('viewerBody');
   body.innerHTML = '';
+  $('viewer').classList.remove('hidden');
+
   if (isImage(name)) {
     const img = document.createElement('img');
     img.src = url; img.alt = name;
@@ -315,17 +322,122 @@ function openViewer(p) {
     const a = document.createElement('audio');
     a.src = url; a.controls = true; a.autoplay = true;
     body.appendChild(a);
-  } else if (/\.pdf$/i.test(name)) {
+  } else if (ext === 'pdf') {
     const f = document.createElement('iframe');
     f.src = url; f.style.cssText = 'width:100%;height:100%;border:none;background:#fff;';
     body.appendChild(f);
+  } else if (ext === 'docx') {
+    renderDocx(url, body, dlUrl);
+  } else if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    renderSheet(url, body, dlUrl, ext);
+  } else if (ext === 'pptx') {
+    renderPptx(url, body, dlUrl);
+  } else if (['doc', 'ppt'].includes(ext)) {
+    // 老版二进制 Office 格式前端无法解析，提示下载
+    body.innerHTML = '<div class="viewer-tip"><div class="tip-ico">📄</div>' +
+      '<div>旧版 Office 格式（' + ext.toUpperCase() + '）浏览器无法直接解析。<br>请点击右上角「下载」后用 Word / PowerPoint 打开。</div></div>';
   } else {
+    // txt/md/json/xml/log/csv 等纯文本
     const pre = document.createElement('pre');
-    pre.style.cssText = 'color:#ddd;max-width:100%;overflow:auto;font-size:13px;white-space:pre-wrap;';
-    fetch(url).then(r => r.text()).then(t => pre.textContent = t).catch(() => pre.textContent = '无法加载');
+    pre.className = 'viewer-text';
+    fetch(url).then(r => r.text()).then(t => { pre.textContent = t; }).catch(() => { pre.textContent = '无法加载'; });
     body.appendChild(pre);
   }
-  $('viewer').classList.remove('hidden');
+}
+
+// Word(.docx) → mammoth 转 HTML
+async function renderDocx(url, body, dlUrl) {
+  body.innerHTML = '<div class="viewer-tip">正在解析 Word 文档…</div>';
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const buf = await r.arrayBuffer();
+    const result = await mammoth.convertToHtml({ arrayBuffer: buf });
+    const page = document.createElement('div');
+    page.className = 'viewer-doc';
+    page.innerHTML = result.value || '<p style="color:#999">（文档无内容）</p>';
+    body.innerHTML = '';
+    body.appendChild(page);
+  } catch (e) { body.innerHTML = '<div class="viewer-tip">Word 解析失败：' + escapeHtml(e.message) + '<br>请下载后打开。</div>'; }
+}
+
+// Excel(.xlsx/.xls)/CSV → SheetJS 转表格（多工作表切换）
+async function renderSheet(url, body, dlUrl, ext) {
+  body.innerHTML = '<div class="viewer-tip">正在解析表格…</div>';
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const buf = await r.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array' });
+    body.innerHTML = '';
+    if (wb.SheetNames.length > 1) {
+      const tabs = document.createElement('div');
+      tabs.className = 'sheet-tabs';
+      wb.SheetNames.forEach((sn, i) => {
+        const b = document.createElement('button');
+        b.className = 'sheet-tab' + (i === 0 ? ' active' : '');
+        b.textContent = sn;
+        b.onclick = () => {
+          tabs.querySelectorAll('.sheet-tab').forEach(x => x.classList.remove('active'));
+          b.classList.add('active');
+          showSheet(wb.Sheets[sn], bodyWrap);
+        };
+        tabs.appendChild(b);
+      });
+      body.appendChild(tabs);
+    }
+    const bodyWrap = document.createElement('div');
+    bodyWrap.className = 'sheet-wrap';
+    body.appendChild(bodyWrap);
+    showSheet(wb.Sheets[wb.SheetNames[0]], bodyWrap);
+  } catch (e) { body.innerHTML = '<div class="viewer-tip">表格解析失败：' + escapeHtml(e.message) + '<br>请下载后打开。</div>'; }
+}
+function showSheet(ws, wrap) {
+  if (!ws) { wrap.innerHTML = '<div class="viewer-tip">空工作表</div>'; return; }
+  // sheet_to_html 会转义内容，避免 XSS
+  wrap.innerHTML = XLSX.utils.sheet_to_html(ws);
+}
+
+// PPT(.pptx) → JSZip 提取每页文字（图片/动画无法还原）
+async function renderPptx(url, body, dlUrl) {
+  body.innerHTML = '<div class="viewer-tip">正在解析幻灯片…</div>';
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const buf = await r.arrayBuffer();
+    const zip = await JSZip.loadAsync(buf);
+    const slideNames = Object.keys(zip.files)
+      .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+      .sort((a, b) => (parseInt(a.match(/slide(\d+)/)[1]) - parseInt(b.match(/slide(\d+)/)[1])));
+    if (!slideNames.length) throw new Error('未找到幻灯片');
+    const wrap = document.createElement('div');
+    wrap.className = 'ppt-wrap';
+    for (let i = 0; i < slideNames.length; i++) {
+      const xml = await zip.file(slideNames[i]).async('string');
+      const texts = [];
+      const re = /<a:t>([\s\S]*?)<\/a:t>/g;
+      let m;
+      while ((m = re.exec(xml)) !== null) texts.push(decodeHtml(m[1]));
+      const slide = document.createElement('div');
+      slide.className = 'ppt-slide';
+      slide.innerHTML = '<div class="ppt-no">第 ' + (i + 1) + ' 页</div>' +
+        (texts.length ? texts.map(t => '<div class="ppt-line">' + escapeHtml(t) + '</div>').join('') : '<div class="ppt-line" style="color:#999">（此页无文字，可能只有图片）</div>');
+      wrap.appendChild(slide);
+    }
+    body.innerHTML = '';
+    body.appendChild(wrap);
+  } catch (e) { body.innerHTML = '<div class="viewer-tip">PPT 解析失败：' + escapeHtml(e.message) + '<br>请下载后用 PowerPoint 打开。</div>'; }
+}
+
+function decodeHtml(s) {
+  const el = document.createElement('textarea');
+  el.innerHTML = s;
+  return el.value;
+}
+
+// 从回收站打开预览（复用同一个 viewer，只是 URL 来源不同）
+function trashPreview(it) {
+  openViewer('', { url: trashPreviewUrl(it.id), downloadUrl: trashDownloadUrl(it.id), name: it.name });
 }
 function closeViewer() {
   const body = $('viewerBody');
@@ -528,6 +640,10 @@ function trashDownloadUrl(id) {
   const u = new URLSearchParams({ area: trashMode, id, token: token });
   return '/api/trash/download?' + u.toString();
 }
+function trashPreviewUrl(id) {
+  const u = new URLSearchParams({ area: trashMode, id, token: token });
+  return '/api/trash/preview?' + u.toString();
+}
 
 async function openTrash(mode) {
   trashMode = mode;
@@ -566,7 +682,9 @@ async function loadTrash() {
       const row = document.createElement('div');
       row.className = 'trash-row';
       row.dataset.id = it.id;
+      const previewable = it.kind === 'file' && isPreviewable(it.name);
       const ops = [];
+      if (previewable) ops.push('<button class="link-btn" data-act="preview" data-id="' + escAttr(it.id) + '">预览</button>');
       if (it.kind === 'file') ops.push('<a class="link-btn" href="' + trashDownloadUrl(it.id) + '">下载</a>');
       ops.push('<button class="link-btn" data-act="restore" data-id="' + escAttr(it.id) + '">恢复</button>');
       ops.push('<button class="link-btn danger" data-act="purge" data-id="' + escAttr(it.id) + '">永久删除</button>');
@@ -588,10 +706,13 @@ async function loadTrash() {
       row.querySelectorAll('button[data-act]').forEach(b => {
         b.onclick = ev => {
           ev.stopPropagation();
-          if (b.dataset.act === 'restore') trashBatch('restore', [b.dataset.id]);
+          const act = b.dataset.act;
+          if (act === 'preview') trashPreview(it);
+          else if (act === 'restore') trashBatch('restore', [b.dataset.id]);
           else trashBatch('delete', [b.dataset.id]);
         };
       });
+      if (previewable) row.querySelector('.fname').onclick = ev => { ev.stopPropagation(); trashPreview(it); };
       list.appendChild(row);
     });
     $('trashEmptyHint').classList.toggle('hidden', data.items.length > 0);
