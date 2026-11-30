@@ -688,9 +688,12 @@ async function loadTrash() {
       if (it.kind === 'file') ops.push('<a class="link-btn" href="' + trashDownloadUrl(it.id) + '">下载</a>');
       ops.push('<button class="link-btn" data-act="restore" data-id="' + escAttr(it.id) + '">恢复</button>');
       ops.push('<button class="link-btn danger" data-act="purge" data-id="' + escAttr(it.id) + '">永久删除</button>');
+      const thumb = (it.kind === 'file' && isImage(it.name))
+        ? '<img class="thumb" src="' + trashPreviewUrl(it.id) + '" alt="">'
+        : '<span class="fico">' + (it.kind === 'dir' ? '📁' : fileIcon(it.name)) + '</span>';
       row.innerHTML =
         '<div class="fsel"><input type="checkbox" class="row-check"></div>' +
-        '<div class="fname"><span class="fico">' + (it.kind === 'dir' ? '📁' : fileIcon(it.name)) + '</span><span class="txt">' + escapeHtml(it.name) + '</span></div>' +
+        '<div class="fname">' + thumb + '<span class="txt">' + escapeHtml(it.name) + '</span></div>' +
         '<div class="trash-from" title="' + escAttr(trashSourceLabel(it)) + '">' + escapeHtml(trashSourceLabel(it)) + '</div>' +
         '<div class="fsize">' + fmtSize(it.size) + '</div>' +
         '<div class="trash-time">' + fmtTime(trashMode === 'admin' ? (it.adminAt || it.deletedAt) : it.deletedAt) +
