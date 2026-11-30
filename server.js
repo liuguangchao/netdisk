@@ -1,6 +1,7 @@
 'use strict';
 const express = require('express');
 const multer = require('multer');
+const archiver = require('archiver');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -451,6 +452,54 @@ app.post('/api/batchCopy', auth, (req, res) => {
       try { copyRecursive(src, dest); ok++; } catch { fail++; errors.push('复制失败：' + path.basename(src)); }
     }
     res.json({ ok, fail, errors: errors.slice(0, 10) });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// 批量下载：把选中的文件/文件夹打包成 ZIP 流式下载
+app.post('/api/batchDownload', auth, (req, res) => {
+  try {
+    const { space, groupId = '', paths = [] } = req.body || {};
+    if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
+    if (!Array.isArray(paths) || !paths.length) return res.status(400).json({ error: '未选择项目' });
+    const root = spaceRoot(space, req.user, groupId);
+    // 先校验全部目标存在，避免流式响应中途出错
+    const entries = [];
+    for (const rel of paths) {
+      const abs = resolveSafe(root, rel);
+      if (abs === root || !fs.existsSync(abs)) continue;
+      entries.push(abs);
+    }
+    if (!entries.length) return res.status(400).json({ error: '没有可下载的项目' });
+
+    const d = new Date();
+    const p2 = x => String(x).padStart(2, '0');
+    const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '_' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
+    const zipName = 'netdisk_' + stamp + '.zip';
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="' + zipName + '"');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('error', err => { try { res.destroy(err); } catch {} });
+    archive.pipe(res);
+
+    const usedNames = new Map();
+    for (const abs of entries) {
+      let name = path.basename(abs);
+      // 避免同名冲突：追加序号后缀
+      if (usedNames.has(name)) {
+        const n = usedNames.get(name) + 1;
+        usedNames.set(name, n);
+        const ext = path.extname(name);
+        name = (ext ? name.slice(0, -ext.length) : name) + '(' + n + ')' + ext;
+      } else {
+        usedNames.set(name, 0);
+      }
+      const st = fs.statSync(abs);
+      if (st.isDirectory()) archive.directory(abs, name);
+      else archive.file(abs, { name });
+    }
+    archive.finalize();
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 

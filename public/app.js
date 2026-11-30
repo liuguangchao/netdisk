@@ -430,6 +430,37 @@ async function batchTransfer(action) {
 $('batchMoveBtn').onclick = () => batchTransfer('move');
 $('batchCopyBtn').onclick = () => batchTransfer('copy');
 
+$('batchDownloadBtn').onclick = async () => {
+  const n = selected.size;
+  if (!n) { toast('请先选择项目', true); return; }
+  toast('正在打包 ' + n + ' 项…');
+  try {
+    const res = await fetch('/api/batchDownload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Token': token },
+      body: JSON.stringify({
+        space: state.space, groupId: state.groupId,
+        paths: Array.from(selected).map(x => state.path.concat([x]).join('/'))
+      })
+    });
+    if (!res.ok) {
+      let msg = '打包失败';
+      try { const d = await res.json(); msg = d.error || msg; } catch {}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    const m = /filename="([^"]+)"/.exec(cd);
+    const name = m ? m[1] : 'netdisk.zip';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30 * 1000);
+    toast('下载已开始');
+  } catch (e) { toast(e.message, true); }
+};
+
 // ---------- Upload ----------
 $('uploadBtn').onclick = () => $('fileInput').click();
 $('fileInput').onchange = e => { doUpload(Array.from(e.target.files)); e.target.value = ''; };
@@ -530,7 +561,7 @@ async function renderUsers(ap) {
       '<label>新密码（留空不改）</label><input id="ed_pass" type="password" placeholder="留空不修改">' +
       '<label>角色</label><select id="ed_role"><option value="user"' + (u.role==='user'?' selected':'') + '>普通用户</option><option value="admin"' + (u.role==='admin'?' selected':'') + '>管理员</option></select>' +
       '<label>个人空间 (GB)</label><input id="ed_quota" type="number" min="1" value="' + Math.max(1, Math.round(u.quota/1024/1024/1024)) + '">' +
-      '<label>所属群组</label><div style="margin-top:6px">' + checks + '</div>' +
+      '<div class="check-field"><span class="check-label">所属群组</span><div class="check-list">' + checks + '</div></div>' +
       '<label class="toggle" style="margin-top:10px"><input type="checkbox" id="ed_disabled" ' + (u.disabled?'checked':'') + '> 禁用此账号</label>';
     showModal(async () => {
       const gs = Array.from(document.querySelectorAll('.ug:checked')).map(x => x.value);
@@ -586,7 +617,7 @@ async function renderGroups(ap) {
     $('modalBody').innerHTML =
       '<label>组名</label><input id="eg_name" value="' + escapeHtml(g.name) + '">' +
       '<label>空间 (GB)</label><input id="eg_quota" type="number" min="1" value="' + Math.max(1, Math.round(g.quota/1024/1024/1024)) + '">' +
-      '<label>成员</label><div style="margin-top:6px">' + (checks || '<span style="color:#999">暂无用户</span>') + '</div>';
+      '<div class="check-field"><span class="check-label">成员</span><div class="check-list">' + (checks || '<span style="color:#999">暂无用户</span>') + '</div></div>';
     showModal(async () => {
       try {
         await api('/api/admin/group/' + g.id, { method: 'PUT', body: {
@@ -609,12 +640,19 @@ async function renderGroups(ap) {
 async function renderSettings(ap) {
   const data = await api('/api/admin/settings');
   const s = data.settings;
+  const used = data.publicUsed || 0;
+  const quota = s.publicQuota || 0;
+  const avail = Math.max(0, quota - used);
   ap.innerHTML = adminHead('系统设置') +
     '<div class="form-row"><div><label>网盘名称</label><input id="st_name" value="' + escapeHtml(s.siteName) + '"></div></div>' +
     '<div class="form-row"><div><label>公共空间配额 (GB)</label><input id="st_quota" type="number" min="1" value="' + Math.max(1, Math.round(s.publicQuota/1024/1024/1024)) + '" style="width:100px"></div></div>' +
     '<div class="form-row"><label class="toggle"><input type="checkbox" id="st_upload" ' + (s.publicUpload?'checked':'') + '> 允许普通用户向公共空间上传文件</label></div>' +
     '<div class="form-row"><button class="btn-primary" id="st_save">保存设置</button></div>' +
-    '<div class="form-row" style="color:#999;margin-top:20px">公共空间已使用：' + fmtSize(data.publicUsed) + '</div></div>';
+    '<div class="storage-stats">' +
+      '<div class="stat-card"><div class="stat-label">公共空间已使用</div><div class="stat-value">' + fmtSize(used) + '</div></div>' +
+      '<div class="stat-card"><div class="stat-label">公共空间可用</div><div class="stat-value ok">' + fmtSize(avail) + '</div></div>' +
+      '<div class="stat-card"><div class="stat-label">公共空间总配额</div><div class="stat-value">' + fmtSize(quota) + '</div></div>' +
+    '</div></div>';
   $('st_save').onclick = async () => {
     try {
       const r = await api('/api/admin/settings', { method: 'PUT', body: {
