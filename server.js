@@ -1155,8 +1155,18 @@ app.post('/api/admin/migrate-root', auth, adminOnly, (req, res) => {
     fs.mkdirSync(dest, { recursive: true });
     fs.cpSync(prevDataDir, newData, { recursive: true });
     fs.cpSync(prevStorageDir, newStorage, { recursive: true });
-    // 5. 校验复制完整性（元数据文件 + 关键目录）
-    if (!fs.existsSync(path.join(newData, 'users.json'))) throw new Error('迁移校验失败：users.json 未复制成功');
+    // 5. 校验复制完整性（SQLite 数据库 + 关键目录；数据存于 netdisk.db，不是旧的 users.json）
+    const newDbFile = path.join(newData, 'netdisk.db');
+    if (!fs.existsSync(newDbFile) || fs.statSync(newDbFile).size === 0)
+      throw new Error('迁移校验失败：数据库 netdisk.db 未复制成功');
+    // 只读校验新库结构完整、用户数据非空，避免把空库迁移过去把用户锁在外面
+    try {
+      const Sqlite = require('better-sqlite3');
+      const chk = new Sqlite(newDbFile, { readonly: true, fileMustExist: true });
+      const cnt = chk.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+      chk.close();
+      if (!cnt) throw new Error('用户数据为空');
+    } catch (e) { throw new Error('迁移校验失败：新数据库不可用（' + e.message + '）'); }
     // 6. 写配置并原子切换运行时路径
     fs.writeFileSync(ROOT_CONFIG_FILE, JSON.stringify({ dataRoot: dest, migratedAt: stamp }, null, 2), 'utf8');
     applyDataRoot(dest);
