@@ -798,7 +798,7 @@ function purgePersonalOne(item, user) {
 }
 
 // 我的垃圾站列表
-app.get('/api/trash', auth, (req, res) => {
+app.get('/api/trash', authAsActor, (req, res) => {
   cleanupTrash();
   const items = personalTrashItems(req.user.id);
   const list = items.slice().sort((a, b) => b.deletedAt - a.deletedAt).map(it => presentTrashItem(it, 'personal'));
@@ -806,7 +806,7 @@ app.get('/api/trash', auth, (req, res) => {
   res.json({ items: list, used: trashSizeOf(items), personalDirUsed, personalUsed: personalUsed(req.user.id), quota: req.user.quota, config: trashConfig() });
 });
 // 批量恢复（我的垃圾站）
-app.post('/api/trash/restore', auth, (req, res) => {
+app.post('/api/trash/restore', authAsActor, (req, res) => {
   try {
     const { ids = [] } = req.body || {};
     const items = personalTrashItems(req.user.id);
@@ -823,7 +823,7 @@ app.post('/api/trash/restore', auth, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 // 批量永久删除（我的垃圾站）：7 天内转入管理员回收站
-app.post('/api/trash/delete', auth, (req, res) => {
+app.post('/api/trash/delete', authAsActor, (req, res) => {
   try {
     const { ids = [] } = req.body || {};
     const items = personalTrashItems(req.user.id);
@@ -839,7 +839,7 @@ app.post('/api/trash/delete', auth, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 // 清空我的垃圾站
-app.post('/api/trash/empty', auth, (req, res) => {
+app.post('/api/trash/empty', authAsActor, (req, res) => {
   try {
     const items = personalTrashItems(req.user.id);
     let ok = 0;
@@ -852,7 +852,7 @@ app.post('/api/trash/empty', auth, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 // 下载垃圾站中的单个文件
-app.get('/api/trash/download', auth, (req, res) => {
+app.get('/api/trash/download', authAsActor, (req, res) => {
   try {
     const { area = 'personal', id } = req.query;
     let item;
@@ -983,7 +983,7 @@ app.get('/api/preview', authAsActor, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 // 回收站文件预览（个人 / 管理员回收站，复用同一套 Range 逻辑）
-app.get('/api/trash/preview', auth, (req, res) => {
+app.get('/api/trash/preview', authAsActor, (req, res) => {
   try {
     const { area = 'personal', id } = req.query;
     let item;

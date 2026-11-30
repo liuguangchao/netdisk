@@ -5,8 +5,9 @@ let me = null;
 let settings = null;
 let groups = [];
 let state = { space: 'public', groupId: '', path: [], admin: null, ownerId: '' };
+let viewContext = ''; // 顶部用户下拉所属视图：'space'（个人空间）| 'trash'（个人垃圾站）| ''（不显示）
 let selected = new Set();
-let allUsers = []; // 管理员可见的用户列表，供"查看他人个人空间"下拉使用
+let allUsers = []; // 管理员可见的用户列表，供"查看他人空间/垃圾站"下拉使用
 
 function isImage(name) { return ['jpg','jpeg','png','gif','webp','bmp','svg'].includes((name.split('.').pop() || '').toLowerCase()); }
 function isPreviewable(name) {
@@ -63,9 +64,9 @@ function toast(msg, err) {
 // 用白名单限定，避免影响管理接口。
 const OWNER_AWARE_APIS = ['/api/files', '/api/upload', '/api/download', '/api/mkdir', '/api/delete',
   '/api/rename', '/api/batchDelete', '/api/batchMove', '/api/batchCopy', '/api/batchDownload',
-  '/api/folders', '/api/preview'];
+  '/api/folders', '/api/preview', '/api/trash'];
 function withOwnerId(url, opts) {
-  if (state.space !== 'personal' || !state.ownerId) return;
+  if (!state.ownerId) return;
   if (!OWNER_AWARE_APIS.some(x => url.indexOf(x) === 0)) return;
   if (opts.body instanceof FormData) {
     opts.body.append('ownerId', state.ownerId);
@@ -184,9 +185,12 @@ function bindNav() {
   if (vsel && !vsel._bound) {
     vsel._bound = true;
     vsel.onchange = () => {
-      // 选自己 → ownerId 置空（走本人空间）；选他人 → 传其 id
+      // 选自己 → ownerId 置空（走本人）；选他人 → 传其 id
       const oid = (vsel.value && vsel.value !== me.id) ? vsel.value : '';
-      navigate('personal', '', [], oid);
+      state.ownerId = oid;
+      // 停留在当前视图：个人空间视图刷新文件，垃圾站视图刷新垃圾站
+      if (viewContext === 'trash') openTrash('personal', true);
+      else navigate('personal', '', [], oid);
     };
   }
 }
@@ -211,11 +215,11 @@ function spaceTitle(space, gid) {
   return g ? g.name : '群组空间';
 }
 
-// 管理员在个人空间顶部的"查看用户"下拉：切换查看/管理任意用户的个人空间
+// 管理员顶部的"查看用户"下拉：个人空间视图切换查看他人空间，个人垃圾站视图切换查看他人垃圾站
 async function updateViewUserSelect() {
   const sel = $('viewUserSelect');
   if (!sel) return;
-  if (state.space !== 'personal' || !me || me.role !== 'admin') {
+  if (!viewContext || !me || me.role !== 'admin') {
     sel.classList.add('hidden');
     return;
   }
@@ -225,11 +229,13 @@ async function updateViewUserSelect() {
       allUsers = data.users || [];
     }
     const meId = me.id;
-    // 第一项固定为"我的个人空间"，其余为其他用户
-    let opts = '<option value="' + escAttr(meId) + '">我的个人空间（' + escapeHtml(me.username) + '）</option>';
+    const isTrash = viewContext === 'trash';
+    const ownLabel = isTrash ? '我的垃圾站' : '我的个人空间';
+    let opts = '<option value="' + escAttr(meId) + '">' + ownLabel + '（' + escapeHtml(me.username) + '）</option>';
     for (const u of allUsers) {
       if (u.id === meId) continue;
-      opts += '<option value="' + escAttr(u.id) + '">' + escapeHtml(u.username) +
+      const label = isTrash ? (escapeHtml(u.username) + '的垃圾站') : escapeHtml(u.username);
+      opts += '<option value="' + escAttr(u.id) + '">' + label +
         (u.role === 'admin' ? '（管理员）' : '') + '</option>';
     }
     sel.innerHTML = opts;
@@ -244,8 +250,15 @@ async function navigate(space, gid, pathArr, ownerId) {
   state.path = pathArr || [];
   // 仅管理员在个人空间可指定 ownerId；离开个人空间自动清空
   state.ownerId = (space === 'personal' && me && me.role === 'admin' && ownerId) ? ownerId : '';
+  // 顶部用户下拉：仅管理员在个人空间/个人垃圾站显示
+  viewContext = (space === 'personal' && me && me.role === 'admin') ? 'space' : '';
   activeNav(space, state.groupId);
-  $('currentTitle').textContent = spaceTitle(space, state.groupId);
+  let title = spaceTitle(space, state.groupId);
+  if (space === 'personal' && state.ownerId) {
+    const owner = allUsers.find(u => u.id === state.ownerId);
+    if (owner) title = owner.username + '的个人空间';
+  }
+  $('currentTitle').textContent = title;
   await updateViewUserSelect();
   $('adminPanel').classList.add('hidden');
   $('trashPanel').classList.add('hidden');
@@ -709,21 +722,35 @@ function trashSourceLabel(it) {
   const dir = idx >= 0 ? p.slice(0, idx) : '';
   return label + (dir ? ' / ' + dir : ' / 根目录');
 }
-function trashDownloadUrl(id) {
-  const u = new URLSearchParams({ area: trashMode, id, token: token });
-  return '/api/trash/download?' + u.toString();
+function trashUrl(extra) {
+  const u = new URLSearchParams({ area: trashMode, id: extra.id, token: token });
+  // 管理员查看他人个人垃圾站时，下载/预览需带 ownerId（管理员回收站不带）
+  if (trashMode === 'personal' && state.ownerId) u.set('ownerId', state.ownerId);
+  return '/api/trash/' + extra.kind + '?' + u.toString();
 }
-function trashPreviewUrl(id) {
-  const u = new URLSearchParams({ area: trashMode, id, token: token });
-  return '/api/trash/preview?' + u.toString();
-}
+function trashDownloadUrl(id) { return trashUrl({ kind: 'download', id }); }
+function trashPreviewUrl(id) { return trashUrl({ kind: 'preview', id }); }
 
-async function openTrash(mode) {
+async function openTrash(mode, keepOwner) {
   trashMode = mode;
   state.admin = null;
   trashSelected.clear();
+  // 管理员在个人垃圾站可切换查看他人垃圾站；从左侧导航进入时重置为"我的"
+  if (me && me.role === 'admin') {
+    viewContext = mode === 'personal' ? 'trash' : '';
+    if (!keepOwner && mode === 'personal') state.ownerId = '';
+  } else {
+    viewContext = '';
+    state.ownerId = '';
+  }
   activeTrashNav(mode);
-  $('currentTitle').textContent = mode === 'admin' ? '管理员回收站' : '我的垃圾站';
+  await updateViewUserSelect();
+  let trashTitle = mode === 'admin' ? '管理员回收站' : '我的垃圾站';
+  if (mode === 'personal' && state.ownerId) {
+    const owner = allUsers.find(u => u.id === state.ownerId);
+    if (owner) trashTitle = owner.username + '的垃圾站';
+  }
+  $('currentTitle').textContent = trashTitle;
   $('filePanel').classList.add('hidden');
   $('adminPanel').classList.add('hidden');
   $('trashPanel').classList.remove('hidden');
