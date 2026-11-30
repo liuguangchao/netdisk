@@ -517,7 +517,12 @@ let trashCfg = { personalTtlDays: 30, adminTtlDays: 30, manualToAdminDays: 7 };
 function trashApi(path) { return trashMode === 'admin' ? '/api/admin/trash' + path : '/api/trash' + path; }
 function trashSourceLabel(it) {
   const sp = it.fromSpace === 'public' ? '公共空间' : it.fromSpace === 'personal' ? '个人空间' : '群组空间';
-  return sp + (it.fromPath ? ' / ' + it.fromPath : '');
+  const label = it.fromSpace === 'group' && it.fromGroupName ? (sp + '：' + it.fromGroupName) : sp;
+  // 原位置只显示所在目录；根目录删除的不重复显示文件名
+  const p = it.fromPath || '';
+  const idx = p.lastIndexOf('/');
+  const dir = idx >= 0 ? p.slice(0, idx) : '';
+  return label + (dir ? ' / ' + dir : ' / 根目录');
 }
 function trashDownloadUrl(id) {
   const u = new URLSearchParams({ area: trashMode, id, token: token });
@@ -547,9 +552,9 @@ async function loadTrash() {
     const data = await api(trashApi(''));
     if (data.config) trashCfg = data.config;
     if (trashMode === 'personal') {
-      $('trashQuota').textContent = data.quota
-        ? '垃圾站已用 ' + fmtSize(data.used) + ' / 个人配额 ' + fmtSize(data.quota) + '（含个人空间文件）'
-        : '垃圾站已用 ' + fmtSize(data.used);
+      const avail = Math.max(0, (data.quota || 0) - (data.personalUsed || 0));
+      $('trashQuota').textContent = '垃圾站占用 ' + fmtSize(data.used) + '（与个人空间共用配额）' +
+        ' · 个人已用 ' + fmtSize(data.personalUsed || 0) + ' / 配额 ' + fmtSize(data.quota) + ' · 可用 ' + fmtSize(avail);
     } else {
       $('trashQuota').textContent = '管理员回收站共 ' + fmtSize(data.used) + '（不占配额，仅受磁盘限制）';
     }

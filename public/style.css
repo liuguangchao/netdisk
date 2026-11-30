@@ -91,7 +91,10 @@ body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; co
 
 /* 回收站 */
 .trash-notice { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; border-radius: 9px; padding: 10px 14px; font-size: 13px; line-height: 1.6; margin-bottom: 12px; }
-.trash-head, .trash-row { grid-template-columns: 34px 1fr 150px 100px 170px 150px; }
+/* 关键：显式声明 display:grid —— trash-row 没有 file-row 类，必须自带 grid 布局，
+   否则 6 个子元素会垂直堆叠重叠，导致下载/恢复按钮被挤出可视区 */
+.trash-head, .trash-row { display: grid; align-items: center; padding: 0 16px; grid-template-columns: 34px minmax(120px, 1fr) 150px 90px 150px 180px; }
+.trash-head { background: #fafbfc; color: var(--muted); height: 40px; font-size: 12px; border-bottom: 1px solid var(--line); }
 .trash-row { height: 56px; border-bottom: 1px solid #f0f1f3; }
 .trash-row:last-child { border-bottom: none; }
 .trash-row.selected { background: #eef2ff; }
@@ -99,6 +102,7 @@ body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; co
 .trash-from { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trash-time { color: var(--muted); font-size: 12px; }
 .trash-time .left { display: block; color: #ea580c; font-size: 11px; }
+.trash-row .fops { flex-wrap: nowrap; white-space: nowrap; }
 
 /* Admin */
 .admin-panel { padding: 24px; flex: 1; overflow-y: auto; }
@@ -155,7 +159,11 @@ table.grid th { color: var(--muted); font-weight: 500; background: #fafbfc; }
 @media (max-width: 760px) {
   .sidebar { width: 180px; }
   .file-head, .file-row { grid-template-columns: 30px 1fr 80px 120px; }
-  .file-head span:nth-child(3), .fsize { display: none; }
+  .file-head span:nth-child(3), .file-row .fsize { display: none; }
+  /* 回收站：窄屏隐藏原位置、大小、时间，保留 选择/名称/操作 */
+  .trash-head, .trash-row { grid-template-columns: 30px minmax(80px, 1fr) 150px; }
+  .trash-head span:nth-child(3), .trash-head span:nth-child(4), .trash-head span:nth-child(5),
+  .trash-row .trash-from, .trash-row .fsize, .trash-row .trash-time { display: none; }
   .batch-bar { flex-wrap: wrap; }
   .batch-actions { width: 100%; margin-left: 0; }
 }

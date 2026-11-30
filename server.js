@@ -611,9 +611,11 @@ function presentTrashItem(it, area) {
   const ts = area === 'admin' ? (it.adminAt || it.deletedAt) : it.deletedAt;
   const ttl = area === 'admin' ? ADMIN_TRASH_TTL : PERSONAL_TRASH_TTL;
   const leftMs = Math.max(0, ttl - (Date.now() - ts));
+  const grp = it.fromGroupId ? (db.groups || []).find(g => g.id === it.fromGroupId) : null;
   return {
     id: it.id, name: it.name, kind: it.kind, size: it.size,
-    fromSpace: it.fromSpace, fromGroupId: it.fromGroupId || '', fromPath: it.fromPath || it.name,
+    fromSpace: it.fromSpace, fromGroupId: it.fromGroupId || '', fromGroupName: grp ? grp.name : '',
+    fromPath: it.fromPath || it.name,
     ownerId: it.ownerId, ownerName: it.ownerName,
     deletedAt: it.deletedAt, adminAt: it.adminAt || null,
     daysLeft: Math.ceil(leftMs / DAY)
@@ -659,7 +661,8 @@ app.get('/api/trash', auth, (req, res) => {
   cleanupTrash();
   const items = personalTrashItems(req.user.id);
   const list = items.slice().sort((a, b) => b.deletedAt - a.deletedAt).map(it => presentTrashItem(it, 'personal'));
-  res.json({ items: list, used: trashSizeOf(items), quota: req.user.quota, config: trashConfig() });
+  const personalDirUsed = dirSize(path.join(PERSONAL_DIR, req.user.id));
+  res.json({ items: list, used: trashSizeOf(items), personalDirUsed, personalUsed: personalUsed(req.user.id), quota: req.user.quota, config: trashConfig() });
 });
 // 批量恢复（我的垃圾站）
 app.post('/api/trash/restore', auth, (req, res) => {
