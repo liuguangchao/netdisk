@@ -103,7 +103,7 @@ async function enterApp() {
     groups = sp.groups;
     renderSidebar();
     applySettings();
-    navigate('public', '');
+    navigate('personal', '');
   } catch (err) { toast(err.message, true); }
 }
 
