@@ -31,6 +31,18 @@ function verifyPassword(pw, stored) {
   } catch { return false; }
 }
 function uid(prefix) { return prefix + '_' + crypto.randomBytes(6).toString('hex'); }
+const MIME = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
+  webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', ico: 'image/x-icon',
+  mp4: 'video/mp4', webm: 'video/webm', ogg: 'video/ogg', mov: 'video/quicktime', mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg', wav: 'audio/wav', flac: 'audio/flac', aac: 'audio/aac', m4a: 'audio/mp4',
+  pdf: 'application/pdf', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8'
+};
+function mimeOf(file) { return MIME[(file.split('.').pop() || '').toLowerCase()] || 'application/octet-stream'; }
+function isPreviewable(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  return ['jpg','jpeg','png','gif','webp','bmp','svg','mp4','webm','ogg','mov','mkv','mp3','wav','flac','aac','m4a','pdf','txt','md'].includes(ext);
+}
 function decodeName(name) {
   try {
     const buf = Buffer.from(name, 'latin1');
@@ -60,6 +72,52 @@ let db;
 try { db = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); }
 catch { db = defaultData(); }
 function save() { fs.writeFileSync(USERS_FILE, JSON.stringify(db, null, 2), 'utf8'); }
+
+// ---------- 组成员关系：user.groups 与 group.members 双向同步 ----------
+function isMemberOf(user, groupId) {
+  if ((user.groups || []).includes(groupId)) return true;
+  const g = db.groups.find(x => x.id === groupId);
+  return !!(g && (g.members || []).includes(user.id));
+}
+function visibleGroups(user) {
+  return user.role === 'admin' ? db.groups.slice() : db.groups.filter(g => isMemberOf(user, g.id));
+}
+// 设置某用户所属的组，同时更新每个组的 members
+function setUserGroups(userId, groupIds) {
+  const u = db.users.find(x => x.id === userId);
+  if (!u) return;
+  const target = new Set(Array.isArray(groupIds) ? groupIds.filter(Boolean) : []);
+  for (const g of db.groups) {
+    g.members = (g.members || []).filter(id => id !== userId);
+    if (target.has(g.id)) g.members.push(userId);
+  }
+  u.groups = Array.from(target).filter(id => db.groups.some(g => g.id === id));
+}
+// 设置某组的成员，同时更新每个用户的 groups
+function setGroupMembers(groupId, userIds) {
+  const g = db.groups.find(x => x.id === groupId);
+  if (!g) return;
+  const target = new Set(Array.isArray(userIds) ? userIds.filter(Boolean) : []);
+  for (const u of db.users) {
+    u.groups = (u.groups || []).filter(id => id !== groupId);
+    if (target.has(u.id)) u.groups.push(groupId);
+  }
+  g.members = Array.from(target).filter(id => db.users.some(u => u.id === id));
+}
+// 启动时兼容旧数据：把两边的关系取并集补齐
+function reconcileMembership() {
+  for (const u of db.users) {
+    const gs = new Set(u.groups || []);
+    for (const g of db.groups) if ((g.members || []).includes(u.id)) gs.add(g.id);
+    u.groups = Array.from(gs);
+  }
+  for (const g of db.groups) {
+    const ms = new Set(g.members || []);
+    for (const u of db.users) if ((u.groups || []).includes(g.id)) ms.add(u.id);
+    g.members = Array.from(ms);
+  }
+}
+reconcileMembership();
 save();
 
 function publicUser(u) {
@@ -73,7 +131,8 @@ function newToken(userId) {
   return t;
 }
 function auth(req, res, next) {
-  const t = req.headers['x-token'];
+  // 允许 URL 参数传 token，供 <img>/<video>/<audio> 直接引用预览接口
+  const t = req.headers['x-token'] || req.query.token;
   const userId = sessions.get(t);
   if (!userId) return res.status(401).json({ error: '未登录或登录已过期，请重新登录' });
   const user = db.users.find(u => u.id === userId);
@@ -99,21 +158,19 @@ function spaceRoot(space, user, groupId) {
     if (!groupId) throw new Error('缺少组 ID');
     const g = db.groups.find(x => x.id === groupId);
     if (!g) throw new Error('组不存在');
-    if (user.role !== 'admin' && !(g.members || []).includes(user.id)) throw new Error('无权访问该组');
+    if (!isMemberOf(user, groupId)) throw new Error('无权访问该组');
     return path.join(GROUP_DIR, groupId);
   }
   throw new Error('未知空间类型');
 }
-function canWrite(space, user) {
+function canWrite(space, user, groupId) {
   if (space === 'public') return user.role === 'admin' || db.settings.publicUpload;
+  if (space === 'group') return isMemberOf(user, groupId);
   return true;
 }
 function canDelete(space, user, groupId) {
   if (space === 'public') return user.role === 'admin';
-  if (space === 'group') {
-    const g = db.groups.find(x => x.id === groupId);
-    return user.role === 'admin' || !!(g && (g.members || []).includes(user.id));
-  }
+  if (space === 'group') return isMemberOf(user, groupId);
   return true;
 }
 function quotaFor(space, user, groupId) {
@@ -174,9 +231,7 @@ app.put('/api/profile', auth, (req, res) => {
 
 // ---------- 空间 ----------
 app.get('/api/spaces', auth, (req, res) => {
-  const groups = db.groups
-    .filter(g => req.user.role === 'admin' || (g.members || []).includes(req.user.id))
-    .map(g => ({ id: g.id, name: g.name }));
+  const groups = visibleGroups(req.user).map(g => ({ id: g.id, name: g.name }));
   res.json({ public: true, personal: true, groups });
 });
 
@@ -278,6 +333,110 @@ app.post('/api/rename', auth, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
+// ---------- 批量操作 ----------
+app.post('/api/batchDelete', auth, (req, res) => {
+  try {
+    const { space, groupId = '', paths = [] } = req.body || {};
+    if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
+    if (!canDelete(space, req.user, groupId)) return res.status(403).json({ error: '没有删除权限' });
+    if (!Array.isArray(paths) || !paths.length) return res.status(400).json({ error: '未选择项目' });
+    const root = spaceRoot(space, req.user, groupId);
+    let ok = 0, fail = 0;
+    for (const rel of paths) {
+      try {
+        const target = resolveSafe(root, rel);
+        if (target === root) { fail++; continue; }
+        fs.rmSync(target, { recursive: true, force: true });
+        ok++;
+      } catch { fail++; }
+    }
+    res.json({ ok, fail });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/batchMove', auth, (req, res) => {
+  try {
+    const { space, groupId = '', paths = [], target: relTarget = '' } = req.body || {};
+    if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
+    if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有移动权限' });
+    if (!Array.isArray(paths) || !paths.length) return res.status(400).json({ error: '未选择项目' });
+    const root = spaceRoot(space, req.user, groupId);
+    const targetDir = resolveSafe(root, relTarget);
+    if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) return res.status(400).json({ error: '目标文件夹不存在' });
+    let ok = 0, fail = 0; const errors = [];
+    for (const rel of paths) {
+      const src = resolveSafe(root, rel);
+      if (src === root) { fail++; continue; }
+      // 不能把文件夹移动到自己或自己的子目录
+      if (src === targetDir || targetDir.startsWith(src + path.sep)) { fail++; errors.push('不能移动到自身内部'); continue; }
+      const dest = path.join(targetDir, path.basename(src));
+      if (fs.existsSync(dest)) { fail++; errors.push('目标已存在：' + path.basename(src)); continue; }
+      try { fs.renameSync(src, dest); ok++; } catch { fail++; errors.push('移动失败：' + path.basename(src)); }
+    }
+    res.json({ ok, fail, errors: errors.slice(0, 10) });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// 列出空间内所有文件夹（供批量移动选择目标）
+app.get('/api/folders', auth, (req, res) => {
+  try {
+    const { space, groupId = '' } = req.query;
+    if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
+    const root = spaceRoot(space, req.user, groupId);
+    fs.mkdirSync(root, { recursive: true });
+    const folders = [''];
+    (function walk(dir, rel) {
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const r = rel ? rel + '/' + e.name : e.name;
+        folders.push(r);
+        walk(path.join(dir, e.name), r);
+      }
+    })(root, '');
+    res.json({ folders });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// ---------- 在线预览（支持 Range，可拖动播放视频） ----------
+app.get('/api/preview', auth, (req, res) => {
+  try {
+    const { space, groupId = '', path: rel = '' } = req.query;
+    const root = spaceRoot(space, req.user, groupId);
+    const target = resolveSafe(root, rel);
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return res.status(404).send('文件不存在');
+    const size = fs.statSync(target).size;
+    const type = mimeOf(target);
+    const range = req.headers.range;
+    const headers = {
+      'Content-Type': type,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff'
+    };
+    if (range) {
+      const m = /bytes=(\d*)-(\d*)/.exec(range);
+      if (m) {
+        let start = m[1] ? parseInt(m[1], 10) : 0;
+        let end = m[2] ? parseInt(m[2], 10) : size - 1;
+        if (isNaN(start) || start >= size) {
+          res.writeHead(416, { 'Content-Range': 'bytes */' + size });
+          return res.end();
+        }
+        end = Math.min(end, size - 1);
+        res.writeHead(206, Object.assign({}, headers, {
+          'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
+          'Content-Length': (end - start + 1)
+        }));
+        return fs.createReadStream(target, { start, end }).pipe(res);
+      }
+    }
+    res.writeHead(200, Object.assign({}, headers, { 'Content-Length': size }));
+    fs.createReadStream(target).pipe(res);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 // ---------- 管理员：用户 ----------
 app.get('/api/admin/users', auth, adminOnly, (req, res) => {
   const users = db.users.map(u => ({ ...publicUser(u), used: dirSize(path.join(PERSONAL_DIR, u.id)) }));
@@ -290,12 +449,13 @@ app.post('/api/admin/user', auth, adminOnly, (req, res) => {
   const u = {
     id: uid('u'), username, passwordHash: hashPassword(password),
     role: role === 'admin' ? 'admin' : 'user',
-    groups: Array.isArray(groups) ? groups : [],
+    groups: [],
     quota: Number(quota) > 0 ? Number(quota) : 1024 * 1024 * 1024,
     disabled: false, createdAt: Date.now()
   };
   db.users.push(u);
   fs.mkdirSync(path.join(PERSONAL_DIR, u.id), { recursive: true });
+  if (Array.isArray(groups) && groups.length) setUserGroups(u.id, groups);
   save();
   res.json({ ok: true, user: publicUser(u) });
 });
@@ -310,7 +470,7 @@ app.put('/api/admin/user/:id', auth, adminOnly, (req, res) => {
   if (b.password) u.passwordHash = hashPassword(b.password);
   if (b.role) u.role = b.role === 'admin' ? 'admin' : 'user';
   if (b.quota !== undefined) u.quota = Number(b.quota) > 0 ? Number(b.quota) : u.quota;
-  if (b.groups !== undefined) u.groups = Array.isArray(b.groups) ? b.groups : [];
+  if (b.groups !== undefined) setUserGroups(u.id, b.groups);
   if (b.disabled !== undefined) u.disabled = !!b.disabled;
   save();
   res.json({ ok: true, user: publicUser(u) });
@@ -320,6 +480,7 @@ app.delete('/api/admin/user/:id', auth, adminOnly, (req, res) => {
   const idx = db.users.findIndex(x => x.id === req.params.id);
   if (idx < 0) return res.status(404).json({ error: '用户不存在' });
   db.users.splice(idx, 1);
+  for (const g of db.groups) g.members = (g.members || []).filter(id => id !== req.params.id);
   fs.rmSync(path.join(PERSONAL_DIR, req.params.id), { recursive: true, force: true });
   for (const [t, uid] of sessions) if (uid === req.params.id) sessions.delete(t);
   save();
@@ -336,12 +497,13 @@ app.post('/api/admin/group', auth, adminOnly, (req, res) => {
   if (!name) return res.status(400).json({ error: '组名必填' });
   const g = {
     id: uid('g'), name,
-    members: Array.isArray(members) ? members : [],
+    members: [],
     quota: Number(quota) > 0 ? Number(quota) : 5 * 1024 * 1024 * 1024,
     createdAt: Date.now()
   };
   db.groups.push(g);
   fs.mkdirSync(path.join(GROUP_DIR, g.id), { recursive: true });
+  if (Array.isArray(members) && members.length) setGroupMembers(g.id, members);
   save();
   res.json({ ok: true, group: g });
 });
@@ -351,7 +513,7 @@ app.put('/api/admin/group/:id', auth, adminOnly, (req, res) => {
   const b = req.body || {};
   if (b.name) g.name = b.name;
   if (b.quota !== undefined) g.quota = Number(b.quota) > 0 ? Number(b.quota) : g.quota;
-  if (b.members !== undefined) g.members = Array.isArray(b.members) ? b.members : [];
+  if (b.members !== undefined) setGroupMembers(g.id, b.members);
   save();
   res.json({ ok: true, group: g });
 });

@@ -5,6 +5,20 @@ let me = null;
 let settings = null;
 let groups = [];
 let state = { space: 'public', groupId: '', path: [], admin: null };
+let selected = new Set();
+
+function isImage(name) { return ['jpg','jpeg','png','gif','webp','bmp','svg'].includes((name.split('.').pop() || '').toLowerCase()); }
+function isPreviewable(name) {
+  return ['jpg','jpeg','png','gif','webp','bmp','svg','mp4','webm','ogg','mov','mkv','mp3','wav','flac','aac','m4a','pdf','txt','md'].includes((name.split('.').pop() || '').toLowerCase());
+}
+function previewUrl(p) {
+  const u = new URLSearchParams();
+  u.set('space', state.space);
+  if (state.groupId) u.set('groupId', state.groupId);
+  u.set('path', p);
+  u.set('token', token);
+  return '/api/preview?' + u.toString();
+}
 
 function fmtSize(n) {
   if (n === undefined || n === null) return '-';
@@ -167,22 +181,39 @@ async function loadFiles() {
       : '';
     const list = $('fileList');
     list.innerHTML = '';
+    selected.clear();
+    updateBatchBar();
     data.items.forEach(it => {
       const row = document.createElement('div');
       row.className = 'file-row';
+      row.dataset.path = it.name;
       const p = state.path.concat([it.name]).join('/');
       const isDir = it.type === 'dir';
+      const previewable = !isDir && isPreviewable(it.name);
       const ops = [];
+      if (previewable) ops.push('<button class="link-btn" data-act="preview" data-path="' + escAttr(p) + '">预览</button>');
       if (!isDir) ops.push('<button class="link-btn" data-act="dl" data-path="' + escAttr(p) + '">下载</button>');
       ops.push('<button class="link-btn" data-act="rename" data-path="' + escAttr(p) + '">重命名</button>');
       if (data.del) ops.push('<button class="link-btn danger" data-act="del" data-path="' + escAttr(p) + '">删除</button>');
+      const thumb = (!isDir && isImage(it.name))
+        ? '<img class="thumb" src="' + previewUrl(p) + '" alt="">'
+        : '<span class="fico">' + (isDir ? '📁' : fileIcon(it.name)) + '</span>';
       row.innerHTML =
-        '<div class="fname"><span class="fico">' + (isDir ? '📁' : fileIcon(it.name)) + '</span><span class="txt">' + escapeHtml(it.name) + '</span></div>' +
+        '<div class="fsel"><input type="checkbox" class="row-check"></div>' +
+        '<div class="fname">' + thumb + '<span class="txt">' + escapeHtml(it.name) + '</span></div>' +
         '<div class="fsize">' + (isDir ? '—' : fmtSize(it.size)) + '</div>' +
         '<div class="ftime">' + fmtTime(it.mtime) + '</div>' +
         '<div class="fops">' + ops.join('') + '</div>';
+      const cb = row.querySelector('.row-check');
+      cb.onclick = ev => ev.stopPropagation();
+      cb.onchange = () => {
+        if (cb.checked) selected.add(it.name); else selected.delete(it.name);
+        row.classList.toggle('selected', cb.checked);
+        updateBatchBar();
+      };
       row.querySelector('.fname').onclick = () => {
         if (isDir) navigate(state.space, state.groupId, state.path.concat([it.name]));
+        else if (previewable) openViewer(p);
       };
       row.querySelectorAll('button[data-act]').forEach(b => {
         b.onclick = ev => { ev.stopPropagation(); handleAct(b.dataset.act, b.dataset.path); };
@@ -223,6 +254,8 @@ function renderBreadcrumb() {
 async function handleAct(act, p) {
   if (act === 'dl') {
     window.location.href = '/api/download?' + qs({ path: p });
+  } else if (act === 'preview') {
+    openViewer(p);
   } else if (act === 'del') {
     confirmModal('删除', '确定删除「' + p.split('/').pop() + '」？此操作不可恢复。', async () => {
       try { await api('/api/delete', { method: 'POST', body: { space: state.space, groupId: state.groupId, path: p } }); toast('已删除'); loadFiles(); }
@@ -240,6 +273,115 @@ async function handleAct(act, p) {
     });
   }
 }
+
+// ---------- Viewer：图片大图 / 视频音频在线播放 ----------
+function openViewer(p) {
+  const name = p.split('/').pop();
+  const url = previewUrl(p);
+  $('viewerTitle').textContent = name;
+  const dl = $('viewerDownload');
+  dl.href = '/api/download?' + qs({ path: p });
+  dl.setAttribute('download', name);
+  const body = $('viewerBody');
+  body.innerHTML = '';
+  if (isImage(name)) {
+    const img = document.createElement('img');
+    img.src = url; img.alt = name;
+    body.appendChild(img);
+  } else if (/\.(mp4|webm|ogg|mov|mkv)$/i.test(name)) {
+    const v = document.createElement('video');
+    v.src = url; v.controls = true; v.autoplay = true; v.preload = 'metadata';
+    body.appendChild(v);
+  } else if (/\.(mp3|wav|flac|aac|m4a)$/i.test(name)) {
+    const a = document.createElement('audio');
+    a.src = url; a.controls = true; a.autoplay = true;
+    body.appendChild(a);
+  } else if (/\.pdf$/i.test(name)) {
+    const f = document.createElement('iframe');
+    f.src = url; f.style.cssText = 'width:100%;height:100%;border:none;background:#fff;';
+    body.appendChild(f);
+  } else {
+    const pre = document.createElement('pre');
+    pre.style.cssText = 'color:#ddd;max-width:100%;overflow:auto;font-size:13px;white-space:pre-wrap;';
+    fetch(url).then(r => r.text()).then(t => pre.textContent = t).catch(() => pre.textContent = '无法加载');
+    body.appendChild(pre);
+  }
+  $('viewer').classList.remove('hidden');
+}
+function closeViewer() {
+  const body = $('viewerBody');
+  const media = body.querySelector('video,audio');
+  if (media) { try { media.pause(); } catch {} }
+  body.innerHTML = '';
+  $('viewer').classList.add('hidden');
+}
+$('viewerClose').onclick = closeViewer;
+$('viewer').onclick = e => { if (e.target === $('viewer')) closeViewer(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('viewer').classList.contains('hidden')) closeViewer(); });
+
+// ---------- 批量选择 / 删除 / 移动 ----------
+function updateBatchBar() {
+  const n = selected.size;
+  $('batchCount').textContent = '已选 ' + n + ' 项';
+  $('batchBar').classList.toggle('has-selection', n > 0);
+  const all = document.querySelectorAll('#fileList .row-check');
+  const selAll = $('selectAll');
+  selAll.checked = all.length > 0 && n === all.length;
+  selAll.indeterminate = n > 0 && n < all.length;
+}
+$('selectAll').onchange = e => {
+  const on = e.target.checked;
+  document.querySelectorAll('#fileList .file-row').forEach((row, i) => {
+    const name = row.dataset.path;
+    const cb = row.querySelector('.row-check');
+    cb.checked = on; row.classList.toggle('selected', on);
+    if (on) selected.add(name); else selected.delete(name);
+  });
+  updateBatchBar();
+};
+$('batchCancelBtn').onclick = () => {
+  selected.clear();
+  document.querySelectorAll('#fileList .file-row').forEach(row => {
+    row.classList.remove('selected'); row.querySelector('.row-check').checked = false;
+  });
+  updateBatchBar();
+};
+$('batchDeleteBtn').onclick = () => {
+  const n = selected.size;
+  if (!n) { toast('请先选择项目', true); return; }
+  confirmModal('批量删除', '确定删除选中的 ' + n + ' 项？此操作不可恢复。', async () => {
+    try {
+      const r = await api('/api/batchDelete', { method: 'POST', body: {
+        space: state.space, groupId: state.groupId, paths: Array.from(selected).map(n => state.path.concat([n]).join('/'))
+      }});
+      toast('已删除 ' + r.ok + ' 项' + (r.fail ? '，失败 ' + r.fail + ' 项' : ''));
+      selected.clear(); loadFiles();
+    } catch (e) { toast(e.message, true); }
+  });
+};
+$('batchMoveBtn').onclick = async () => {
+  const n = selected.size;
+  if (!n) { toast('请先选择项目', true); return; }
+  try {
+    const r = await api('/api/folders?' + qs());
+    const opts = r.folders.map(f => '<option value="' + escAttr(f) + '">' + (f ? escapeHtml(f) : '（根目录）') + '</option>').join('');
+    $('modalTitle').textContent = '批量移动 · ' + n + ' 项';
+    $('modalBody').innerHTML = '<label>移动到文件夹</label><select id="moveTarget">' + opts + '</select>' +
+      '<div style="color:#999;font-size:12px;margin-top:8px">不能把文件夹移动到自己内部；同名项目会跳过。</div>';
+    showModal(async () => {
+      try {
+        const target = $('moveTarget').value;
+        const res = await api('/api/batchMove', { method: 'POST', body: {
+          space: state.space, groupId: state.groupId, target,
+          paths: Array.from(selected).map(n => state.path.concat([n]).join('/'))
+        }});
+        toast('已移动 ' + res.ok + ' 项' + (res.fail ? '，跳过 ' + res.fail + ' 项' : ''));
+        if (res.errors && res.errors.length) toast(res.errors[0], true);
+        selected.clear(); loadFiles();
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) { toast(e.message, true); }
+};
 
 // ---------- Upload ----------
 $('uploadBtn').onclick = () => $('fileInput').click();

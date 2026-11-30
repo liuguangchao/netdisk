@@ -67,9 +67,18 @@
     <div id="filePanel" class="file-panel">
       <div class="breadcrumb" id="breadcrumb"></div>
       <div class="quota-bar" id="quotaBar"></div>
+      <div class="batch-bar" id="batchBar">
+        <label class="toggle"><input type="checkbox" id="selectAll"> 全选</label>
+        <span class="batch-count" id="batchCount">已选 0 项</span>
+        <div class="batch-actions">
+          <button class="btn-ghost btn-sm" id="batchMoveBtn">⇄ 移动到…</button>
+          <button class="btn-danger" id="batchDeleteBtn">删除所选</button>
+          <button class="btn-ghost btn-sm" id="batchCancelBtn">取消选择</button>
+        </div>
+      </div>
       <div class="file-table">
         <div class="file-head">
-          <span>名称</span><span>大小</span><span>修改时间</span><span>操作</span>
+          <span></span><span>名称</span><span>大小</span><span>修改时间</span><span>操作</span>
         </div>
         <div id="fileList" class="file-list"></div>
       </div>
@@ -79,6 +88,17 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
+
+<div id="viewer" class="viewer hidden">
+  <div class="viewer-top">
+    <span id="viewerTitle" class="viewer-title"></span>
+    <div class="viewer-actions">
+      <a id="viewerDownload" class="btn-ghost btn-sm" download>下载</a>
+      <button id="viewerClose" class="viewer-close">✕</button>
+    </div>
+  </div>
+  <div id="viewerBody" class="viewer-body"></div>
+</div>
 
 <div id="modal" class="modal hidden">
   <div class="modal-box">
