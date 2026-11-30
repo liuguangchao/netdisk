@@ -146,6 +146,9 @@ function bindNav() {
   document.querySelectorAll('.nav-item[data-admin]').forEach(el => {
     el.onclick = () => openAdmin(el.dataset.admin);
   });
+  document.querySelectorAll('.nav-item[data-account]').forEach(el => {
+    el.onclick = () => openAdmin(el.dataset.account);
+  });
 }
 
 function activeNav(space, gid) {
@@ -782,7 +785,9 @@ async function openAdmin(which) {
   if (which === 'adminTrash') return openTrash('admin');
   state.admin = which;
   document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
-  document.querySelector('.nav-item[data-admin="' + which + '"]').classList.add('active');
+  const navEl = document.querySelector('.nav-item[data-admin="' + which + '"]') ||
+                document.querySelector('.nav-item[data-account="' + which + '"]');
+  if (navEl) navEl.classList.add('active');
   $('filePanel').classList.add('hidden');
   $('trashPanel').classList.add('hidden');
   $('dropzone').classList.remove('show');

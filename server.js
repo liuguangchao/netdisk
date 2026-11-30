@@ -108,14 +108,105 @@ function defaultData() {
     settings: { siteName: '我的网盘', publicUpload: true, publicQuota: 5 * 1024 * 1024 * 1024 }
   };
 }
+// ---------- 数据存储层：SQLite（文件本体仍存 storage/，不入库） ----------
+// db 文件放在 DATA_DIR 下，随存储目录迁移一起搬走；路径随 applyDataRoot 动态变化。
+const Database = require('better-sqlite3');
+let _sqlDb = null, _sqlDbPath = null;
+function sqlDb() {
+  const p = path.join(DATA_DIR, 'netdisk.db');
+  if (_sqlDb && _sqlDbPath === p) return _sqlDb;
+  if (_sqlDb) { try { _sqlDb.close(); } catch {} }
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  _sqlDb = new Database(p);
+  _sqlDb.pragma('journal_mode = WAL');
+  _sqlDb.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+      role TEXT NOT NULL, groups_json TEXT NOT NULL DEFAULT '[]', quota INTEGER NOT NULL DEFAULT 0,
+      disabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS groups (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, quota INTEGER NOT NULL DEFAULT 0,
+      members_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS trash_personal (user_id TEXT PRIMARY KEY, items_json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS trash_admin (id INTEGER PRIMARY KEY CHECK(id=1), items_json TEXT NOT NULL);
+  `);
+  _sqlDbPath = p;
+  return _sqlDb;
+}
+function loadFromSql() {
+  const d = sqlDb();
+  const users = d.prepare('SELECT * FROM users').all().map(r => ({
+    id: r.id, username: r.username, passwordHash: r.password_hash, role: r.role,
+    groups: JSON.parse(r.groups_json || '[]'), quota: r.quota, disabled: !!r.disabled, createdAt: r.created_at
+  }));
+  const groups = d.prepare('SELECT * FROM groups').all().map(r => ({
+    id: r.id, name: r.name, quota: r.quota, members: JSON.parse(r.members_json || '[]'), createdAt: r.created_at
+  }));
+  const settings = {};
+  for (const r of d.prepare('SELECT key, value_json FROM settings').all()) {
+    try { settings[r.key] = JSON.parse(r.value_json); } catch {}
+  }
+  const trash = { personal: {}, admin: [] };
+  for (const r of d.prepare('SELECT user_id, items_json FROM trash_personal').all()) {
+    try { trash.personal[r.user_id] = JSON.parse(r.items_json); } catch {}
+  }
+  const adminRow = d.prepare('SELECT items_json FROM trash_admin WHERE id=1').get();
+  if (adminRow) { try { trash.admin = JSON.parse(adminRow.items_json); } catch {} }
+  return { users, groups, settings, trash };
+}
+function writeToSql() {
+  const d = sqlDb();
+  const tx = d.transaction(() => {
+    d.prepare('DELETE FROM users').run();
+    d.prepare('DELETE FROM groups').run();
+    d.prepare('DELETE FROM settings').run();
+    d.prepare('DELETE FROM trash_personal').run();
+    d.prepare('DELETE FROM trash_admin').run();
+    const iu = d.prepare('INSERT INTO users (id,username,password_hash,role,groups_json,quota,disabled,created_at) VALUES (?,?,?,?,?,?,?,?)');
+    for (const u of db.users) iu.run(u.id, u.username, u.passwordHash, u.role, JSON.stringify(u.groups || []), u.quota || 0, u.disabled ? 1 : 0, u.createdAt || Date.now());
+    const ig = d.prepare('INSERT INTO groups (id,name,quota,members_json,created_at) VALUES (?,?,?,?,?)');
+    for (const g of db.groups) ig.run(g.id, g.name, g.quota || 0, JSON.stringify(g.members || []), g.createdAt || Date.now());
+    const ins = d.prepare('INSERT INTO settings (key,value_json) VALUES (?,?)');
+    for (const k of Object.keys(db.settings || {})) ins.run(k, JSON.stringify(db.settings[k]));
+    const it = d.prepare('INSERT INTO trash_personal (user_id,items_json) VALUES (?,?)');
+    for (const uid of Object.keys(db.trash.personal || {})) it.run(uid, JSON.stringify(db.trash.personal[uid]));
+    d.prepare('INSERT INTO trash_admin (id,items_json) VALUES (1,?)').run(JSON.stringify(db.trash.admin || []));
+  });
+  tx();
+}
+// 启动加载：SQLite 有用户则用它；否则尝试从旧 users.json 迁移一次
 let db;
-try { db = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); }
-catch { db = defaultData(); }
+const sqlHasData = sqlDb().prepare('SELECT COUNT(*) AS n FROM users').get().n > 0;
+if (sqlHasData) {
+  db = loadFromSql();
+} else {
+  let migrated = false;
+  try {
+    if (fs.existsSync(USERS_FILE)) {
+      db = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+      migrated = true;
+    }
+  } catch {}
+  if (!migrated) db = defaultData();
+  // 兼容/补齐结构
+  if (!db.trash || typeof db.trash !== 'object') db.trash = {};
+  if (!db.trash.personal || typeof db.trash.personal !== 'object') db.trash.personal = {};
+  if (!Array.isArray(db.trash.admin)) db.trash.admin = [];
+  if (!db.settings || typeof db.settings !== 'object') db.settings = defaultData().settings;
+  writeToSql();
+  if (migrated) {
+    try { fs.renameSync(USERS_FILE, USERS_FILE + '.json-bak'); } catch {}
+    console.log('[数据迁移] 已将 users.json 导入 SQLite，原文件备份为 users.json.json-bak');
+  }
+}
 // 兼容旧数据：补齐 trash 结构
 if (!db.trash || typeof db.trash !== 'object') db.trash = {};
 if (!db.trash.personal || typeof db.trash.personal !== 'object') db.trash.personal = {};
 if (!Array.isArray(db.trash.admin)) db.trash.admin = [];
-function save() { fs.writeFileSync(USERS_FILE, JSON.stringify(db, null, 2), 'utf8'); }
+function save() { writeToSql(); }
 
 // ---------- 组成员关系：user.groups 与 group.members 双向同步 ----------
 function isMemberOf(user, groupId) {
@@ -1059,7 +1150,8 @@ app.post('/api/admin/migrate-root', auth, adminOnly, (req, res) => {
   const newData = path.join(dest, 'data');
   const newStorage = path.join(dest, 'storage');
   try {
-    // 4. 复制 data 与 storage 到目标目录
+    // 4. 复制 data 与 storage 到目标目录（先把 SQLite WAL 合并进主文件，保证复制完整）
+    try { sqlDb().pragma('wal_checkpoint(TRUNCATE)'); } catch {}
     fs.mkdirSync(dest, { recursive: true });
     fs.cpSync(prevDataDir, newData, { recursive: true });
     fs.cpSync(prevStorageDir, newStorage, { recursive: true });
