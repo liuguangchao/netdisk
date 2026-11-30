@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>网盘</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="loginView" class="login-wrap">
+  <form id="loginForm" class="login-card">
+    <div class="login-logo">▤</div>
+    <h1 id="loginTitle">我的网盘</h1>
+    <p class="login-sub">登录以访问你的文件</p>
+    <label>用户名</label>
+    <input id="loginUser" type="text" autocomplete="username" placeholder="用户名" required>
+    <label>密码</label>
+    <input id="loginPass" type="password" autocomplete="current-password" placeholder="密码" required>
+    <button type="submit" class="btn-primary btn-block">登录</button>
+    <div id="loginError" class="login-error"></div>
+  </form>
+</div>
+
+<div id="appView" class="app hidden">
+  <aside class="sidebar">
+    <div class="side-head">
+      <div class="brand">▤ <span id="brandName">我的网盘</span></div>
+      <div class="user-chip">
+        <span id="userBadge" class="badge">用户</span>
+        <span id="userName">-</span>
+      </div>
+    </div>
+    <nav class="nav">
+      <div class="nav-label">空间</div>
+      <a class="nav-item active" data-space="public"><span class="ico">🌐</span>公共空间</a>
+      <a class="nav-item" data-space="personal"><span class="ico">👤</span>个人空间</a>
+      <div class="nav-label" id="groupLabel">我的群组</div>
+      <div id="groupNav"></div>
+      <div class="nav-label" id="adminLabel">管理</div>
+      <a class="nav-item" data-admin="users"><span class="ico">👥</span>用户管理</a>
+      <a class="nav-item" data-admin="groups"><span class="ico">🗂️</span>群组管理</a>
+      <a class="nav-item" data-admin="settings"><span class="ico">⚙️</span>系统设置</a>
+      <a class="nav-item" data-admin="password"><span class="ico">🔑</span>修改密码</a>
+    </nav>
+    <div class="side-foot">
+      <button id="logoutBtn" class="btn-ghost btn-block">退出登录</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div id="currentTitle" class="topbar-title">公共空间</div>
+      <div class="topbar-actions">
+        <button id="newFolderBtn" class="btn-ghost">＋ 新建文件夹</button>
+        <button id="uploadBtn" class="btn-primary">↑ 上传</button>
+        <input id="fileInput" type="file" multiple hidden>
+      </div>
+    </header>
+
+    <div id="dropzone" class="dropzone">
+      <div class="drop-inner">把文件拖到这里上传</div>
+    </div>
+
+    <div id="adminPanel" class="admin-panel hidden"></div>
+
+    <div id="filePanel" class="file-panel">
+      <div class="breadcrumb" id="breadcrumb"></div>
+      <div class="quota-bar" id="quotaBar"></div>
+      <div class="file-table">
+        <div class="file-head">
+          <span>名称</span><span>大小</span><span>修改时间</span><span>操作</span>
+        </div>
+        <div id="fileList" class="file-list"></div>
+      </div>
+      <div id="emptyHint" class="empty-hint">这里还没有文件，上传或新建文件夹开始吧</div>
+    </div>
+  </main>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<div id="modal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-title" id="modalTitle">提示</div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot">
+      <button id="modalCancel" class="btn-ghost">取消</button>
+      <button id="modalOk" class="btn-primary">确定</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

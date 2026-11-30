@@ -1,0 +1,13 @@
+# 依赖包（volume 大，用 npm install 恢复）
+node_modules/
+
+# 运行时数据：用户账号、密码哈希（切勿提交）
+data/
+
+# 运行时文件：用户上传的文件
+storage/
+
+# 日志与系统文件
+*.log
+.DS_Store
+Thumbs.db

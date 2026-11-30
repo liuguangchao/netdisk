@@ -1,0 +1,13 @@
+{
+  "name": "lan-netdisk",
+  "version": "1.0.0",
+  "description": "局域网网盘：公共空间、个人空间、群组空间，管理员控制",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "multer": "^2.5.0"
+  }
+}

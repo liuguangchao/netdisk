@@ -1,0 +1,481 @@
+'use strict';
+const $ = id => document.getElementById(id);
+let token = localStorage.getItem('nd_token') || '';
+let me = null;
+let settings = null;
+let groups = [];
+let state = { space: 'public', groupId: '', path: [], admin: null };
+
+function fmtSize(n) {
+  if (n === undefined || n === null) return '-';
+  if (n < 1024) return n + ' B';
+  const u = ['KB', 'MB', 'GB', 'TB'];
+  let i = -1, v = n;
+  do { v /= 1024; i++; } while (v >= 1024 && i < u.length - 1);
+  return v.toFixed(v >= 10 ? 0 : 1) + ' ' + u[i];
+}
+function fmtTime(ms) {
+  if (!ms) return '-';
+  const d = new Date(ms);
+  const p = x => String(x).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+let toastTimer;
+function toast(msg, err) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast' + (err ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
+}
+async function api(url, opts = {}) {
+  opts.headers = Object.assign({}, opts.headers, { 'X-Token': token });
+  if (opts.body && !(opts.body instanceof FormData)) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(url, opts);
+  const ct = res.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await res.json() : await res.blob();
+  if (!res.ok) {
+    if (res.status === 401) { logoutLocal(); throw new Error('登录已过期'); }
+    throw new Error((data && data.error) || '请求失败');
+  }
+  return data;
+}
+
+function logoutLocal() {
+  token = ''; localStorage.removeItem('nd_token');
+  $('appView').classList.add('hidden');
+  $('loginView').classList.remove('hidden');
+}
+
+// ---------- Login ----------
+$('loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('loginError').textContent = '';
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: $('loginUser').value, password: $('loginPass').value })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '登录失败');
+    token = data.token;
+    localStorage.setItem('nd_token', token);
+    me = data.user;
+    settings = data.settings;
+    enterApp();
+  } catch (err) { $('loginError').textContent = err.message; }
+});
+
+async function enterApp() {
+  $('loginView').classList.add('hidden');
+  $('appView').classList.remove('hidden');
+  try {
+    const info = await api('/api/me');
+    me = info.user; settings = info.settings;
+    const sp = await api('/api/spaces');
+    groups = sp.groups;
+    renderSidebar();
+    applySettings();
+    navigate('public', '');
+  } catch (err) { toast(err.message, true); }
+}
+
+function applySettings() {
+  if (settings && settings.siteName) {
+    $('brandName').textContent = settings.siteName;
+    $('loginTitle').textContent = settings.siteName;
+    document.title = settings.siteName;
+  }
+  $('userName').textContent = me.username;
+  $('userBadge').textContent = me.role === 'admin' ? '管理员' : '用户';
+  const isAdmin = me.role === 'admin';
+  document.querySelectorAll('[data-admin]').forEach(el => el.classList.toggle('hidden', !isAdmin));
+}
+
+function renderSidebar() {
+  const box = $('groupNav');
+  box.innerHTML = '';
+  groups.forEach(g => {
+    const a = document.createElement('a');
+    a.className = 'nav-item';
+    a.dataset.space = 'group';
+    a.dataset.groupId = g.id;
+    a.innerHTML = '<span class="ico">🗃️</span>' + escapeHtml(g.name);
+    box.appendChild(a);
+  });
+  $('groupLabel').classList.toggle('hidden', groups.length === 0);
+  bindNav();
+}
+function bindNav() {
+  document.querySelectorAll('.nav-item[data-space]').forEach(el => {
+    el.onclick = () => {
+      const gid = el.dataset.groupId || '';
+      navigate(el.dataset.space, gid);
+    };
+  });
+  document.querySelectorAll('.nav-item[data-admin]').forEach(el => {
+    el.onclick = () => openAdmin(el.dataset.admin);
+  });
+}
+
+function activeNav(space, gid) {
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+  const sel = document.querySelector('.nav-item[data-space="' + space + '"]' + (gid ? '[data-group-id="' + gid + '"]' : ''));
+  if (sel) sel.classList.add('active');
+}
+
+function spaceTitle(space, gid) {
+  if (space === 'public') return '公共空间';
+  if (space === 'personal') return '个人空间';
+  const g = groups.find(x => x.id === gid);
+  return g ? g.name : '群组空间';
+}
+
+async function navigate(space, gid, pathArr) {
+  state.space = space;
+  state.groupId = gid || '';
+  state.path = pathArr || [];
+  activeNav(space, state.groupId);
+  $('currentTitle').textContent = spaceTitle(space, state.groupId);
+  $('adminPanel').classList.add('hidden');
+  $('filePanel').classList.remove('hidden');
+  $('newFolderBtn').classList.remove('hidden');
+  $('uploadBtn').classList.remove('hidden');
+  await loadFiles();
+}
+
+function qs(extra) {
+  const p = new URLSearchParams();
+  p.set('space', state.space);
+  if (state.groupId) p.set('groupId', state.groupId);
+  p.set('path', state.path.join('/'));
+  if (extra) for (const k in extra) p.set(k, extra[k]);
+  return p.toString();
+}
+
+async function loadFiles() {
+  try {
+    const data = await api('/api/files?' + qs());
+    renderBreadcrumb();
+    const quota = data.quota || 0;
+    const used = data.used || 0;
+    $('quotaBar').textContent = quota
+      ? '已用 ' + fmtSize(used) + ' / ' + fmtSize(quota) + '（' + (used / quota * 100).toFixed(1) + '%）'
+      : '';
+    const list = $('fileList');
+    list.innerHTML = '';
+    data.items.forEach(it => {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+      const p = state.path.concat([it.name]).join('/');
+      const isDir = it.type === 'dir';
+      const ops = [];
+      if (!isDir) ops.push('<button class="link-btn" data-act="dl" data-path="' + escAttr(p) + '">下载</button>');
+      ops.push('<button class="link-btn" data-act="rename" data-path="' + escAttr(p) + '">重命名</button>');
+      if (data.del) ops.push('<button class="link-btn danger" data-act="del" data-path="' + escAttr(p) + '">删除</button>');
+      row.innerHTML =
+        '<div class="fname"><span class="fico">' + (isDir ? '📁' : fileIcon(it.name)) + '</span><span class="txt">' + escapeHtml(it.name) + '</span></div>' +
+        '<div class="fsize">' + (isDir ? '—' : fmtSize(it.size)) + '</div>' +
+        '<div class="ftime">' + fmtTime(it.mtime) + '</div>' +
+        '<div class="fops">' + ops.join('') + '</div>';
+      row.querySelector('.fname').onclick = () => {
+        if (isDir) navigate(state.space, state.groupId, state.path.concat([it.name]));
+      };
+      row.querySelectorAll('button[data-act]').forEach(b => {
+        b.onclick = ev => { ev.stopPropagation(); handleAct(b.dataset.act, b.dataset.path); };
+      });
+      list.appendChild(row);
+    });
+    $('emptyHint').classList.toggle('hidden', data.items.length > 0);
+  } catch (err) { toast(err.message, true); }
+}
+
+function fileIcon(name) {
+  const ext = name.split('.').pop().toLowerCase();
+  if (['jpg','jpeg','png','gif','webp','bmp'].includes(ext)) return '🖼️';
+  if (['mp4','mkv','avi','mov','webm'].includes(ext)) return '🎬';
+  if (['mp3','wav','flac','aac'].includes(ext)) return '🎵';
+  if (['zip','rar','7z','tar','gz'].includes(ext)) return '🗜️';
+  if (['pdf'].includes(ext)) return '📕';
+  if (['xls','xlsx','csv'].includes(ext)) return '📊';
+  if (['doc','docx','txt','md'].includes(ext)) return '📄';
+  return '📎';
+}
+
+function renderBreadcrumb() {
+  const bc = $('breadcrumb');
+  let html = '<a data-idx="-1">' + escapeHtml(spaceTitle(state.space, state.groupId)) + '</a>';
+  state.path.forEach((seg, i) => {
+    html += ' / <a data-idx="' + i + '">' + escapeHtml(seg) + '</a>';
+  });
+  bc.innerHTML = html;
+  bc.querySelectorAll('a').forEach(a => {
+    a.onclick = () => {
+      const idx = Number(a.dataset.idx);
+      navigate(state.space, state.groupId, idx < 0 ? [] : state.path.slice(0, idx + 1));
+    };
+  });
+}
+
+async function handleAct(act, p) {
+  if (act === 'dl') {
+    window.location.href = '/api/download?' + qs({ path: p });
+  } else if (act === 'del') {
+    confirmModal('删除', '确定删除「' + p.split('/').pop() + '」？此操作不可恢复。', async () => {
+      try { await api('/api/delete', { method: 'POST', body: { space: state.space, groupId: state.groupId, path: p } }); toast('已删除'); loadFiles(); }
+      catch (e) { toast(e.message, true); }
+    });
+  } else if (act === 'rename') {
+    promptModal('重命名', '输入新名称', p.split('/').pop(), async val => {
+      if (!val || /[\\/:*?"<>|]/.test(val)) { toast('名称非法', true); return; }
+      const parent = p.split('/').slice(0, -1);
+      const newPath = parent.concat([val]).join('/');
+      try {
+        await api('/api/rename', { method: 'POST', body: { space: state.space, groupId: state.groupId, from: p, to: newPath } });
+        hideModal(); toast('已重命名'); loadFiles();
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+}
+
+// ---------- Upload ----------
+$('uploadBtn').onclick = () => $('fileInput').click();
+$('fileInput').onchange = e => { doUpload(Array.from(e.target.files)); e.target.value = ''; };
+let dragDepth = 0;
+document.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('dropzone').classList.add('show'); });
+document.addEventListener('dragleave', e => { e.preventDefault(); dragDepth--; if (dragDepth <= 0) { dragDepth = 0; $('dropzone').classList.remove('show'); } });
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => {
+  e.preventDefault(); dragDepth = 0; $('dropzone').classList.remove('show');
+  if (state.admin || !e.dataTransfer.files.length) return;
+  doUpload(Array.from(e.dataTransfer.files));
+});
+
+async function doUpload(files) {
+  if (!files.length) return;
+  const fd = new FormData();
+  fd.append('space', state.space);
+  fd.append('groupId', state.groupId);
+  fd.append('path', state.path.join('/'));
+  files.forEach(f => fd.append('files', f, f.name));
+  toast('正在上传 ' + files.length + ' 个文件…');
+  try {
+    const res = await api('/api/upload', { method: 'POST', body: fd });
+    toast('上传完成 ' + res.count + ' 个文件');
+    loadFiles();
+  } catch (e) { toast(e.message, true); }
+}
+
+$('newFolderBtn').onclick = () => {
+  promptModal('新建文件夹', '输入文件夹名称', '', async val => {
+    try {
+      await api('/api/mkdir', { method: 'POST', body: { space: state.space, groupId: state.groupId, path: state.path.join('/'), name: val } });
+      toast('已创建'); loadFiles();
+    } catch (e) { toast(e.message, true); }
+  });
+};
+
+// ---------- Admin ----------
+function adminHead(title) { return '<div class="admin-card"><h2>' + title + '</h2>'; }
+async function openAdmin(which) {
+  state.admin = which;
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+  document.querySelector('.nav-item[data-admin="' + which + '"]').classList.add('active');
+  $('filePanel').classList.add('hidden');
+  $('dropzone').classList.remove('show');
+  $('newFolderBtn').classList.add('hidden');
+  $('uploadBtn').classList.add('hidden');
+  const ap = $('adminPanel');
+  ap.classList.remove('hidden');
+  ap.innerHTML = '<div class="admin-card">加载中…</div>';
+  try {
+    if (which === 'users') await renderUsers(ap);
+    else if (which === 'groups') await renderGroups(ap);
+    else if (which === 'settings') await renderSettings(ap);
+    else if (which === 'password') renderPassword(ap);
+  } catch (e) { ap.innerHTML = '<div class="admin-card">' + escapeHtml(e.message) + '</div>'; }
+}
+
+async function renderUsers(ap) {
+  const data = await api('/api/admin/users');
+  const gopts = data.groups.map(g => '<option value="' + g.id + '">' + escapeHtml(g.name) + '</option>').join('');
+  let h = adminHead('用户管理') +
+    '<table class="grid"><thead><tr><th>用户名</th><th>角色</th><th>所属组</th><th>个人空间</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+  data.users.forEach(u => {
+    const gnames = (u.groups || []).map(id => { const g = data.groups.find(x => x.id === id); return g ? g.name : ''; }).filter(Boolean);
+    h += '<tr><td>' + escapeHtml(u.username) + '</td><td>' + (u.role === 'admin' ? '管理员' : '普通用户') + '</td>' +
+      '<td>' + (gnames.length ? gnames.map(n => '<span class="chip">' + escapeHtml(n) + '</span>').join('') : '<span class="chip off">无</span>') + '</td>' +
+      '<td>' + fmtSize(u.used) + ' / ' + fmtSize(u.quota) + '</td>' +
+      '<td>' + (u.disabled ? '<span class="chip off">已禁用</span>' : '<span class="chip">正常</span>') + '</td>' +
+      '<td><button class="link-btn" data-uid="' + u.id + '">编辑</button>' +
+      '<button class="link-btn danger" data-deluid="' + u.id + '">删除</button></td></tr>';
+  });
+  h += '</tbody></table>' +
+    '<div class="form-row">' +
+      '<div><label>用户名</label><input id="nu_user" placeholder="用户名"></div>' +
+      '<div><label>密码</label><input id="nu_pass" placeholder="密码"></div>' +
+      '<div><label>角色</label><select id="nu_role"><option value="user">普通用户</option><option value="admin">管理员</option></select></div>' +
+      '<div><label>个人空间(GB)</label><input id="nu_quota" type="number" value="1" min="1" style="width:90px"></div>' +
+      '<button class="btn-primary" id="nu_add">＋ 添加用户</button>' +
+    '</div></div>';
+  ap.innerHTML = h;
+
+  $('nu_add').onclick = async () => {
+    try {
+      await api('/api/admin/user', { method: 'POST', body: {
+        username: $('nu_user').value, password: $('nu_pass').value, role: $('nu_role').value,
+        quota: Number($('nu_quota').value) * 1024 * 1024 * 1024
+      }});
+      toast('已添加'); openAdmin('users');
+    } catch (e) { toast(e.message, true); }
+  };
+  ap.querySelectorAll('button[data-uid]').forEach(b => b.onclick = async () => {
+    const u = data.users.find(x => x.id === b.dataset.uid);
+    const allGroups = data.groups;
+    const checks = allGroups.map(g => '<label class="toggle"><input type="checkbox" class="ug" value="' + g.id + '" ' + ((u.groups||[]).includes(g.id) ? 'checked':'') + '> ' + escapeHtml(g.name) + '</label>').join('') || '<span style="color:#999">暂无群组</span>';
+    $('modalTitle').textContent = '编辑用户 · ' + u.username;
+    $('modalBody').innerHTML =
+      '<label>新密码（留空不改）</label><input id="ed_pass" type="password" placeholder="留空不修改">' +
+      '<label>角色</label><select id="ed_role"><option value="user"' + (u.role==='user'?' selected':'') + '>普通用户</option><option value="admin"' + (u.role==='admin'?' selected':'') + '>管理员</option></select>' +
+      '<label>个人空间 (GB)</label><input id="ed_quota" type="number" min="1" value="' + Math.max(1, Math.round(u.quota/1024/1024/1024)) + '">' +
+      '<label>所属群组</label><div style="margin-top:6px">' + checks + '</div>' +
+      '<label class="toggle" style="margin-top:10px"><input type="checkbox" id="ed_disabled" ' + (u.disabled?'checked':'') + '> 禁用此账号</label>';
+    showModal(async () => {
+      const gs = Array.from(document.querySelectorAll('.ug:checked')).map(x => x.value);
+      try {
+        await api('/api/admin/user/' + u.id, { method: 'PUT', body: {
+          password: $('ed_pass').value || undefined, role: $('ed_role').value,
+          quota: Number($('ed_quota').value) * 1024 * 1024 * 1024,
+          groups: gs, disabled: $('ed_disabled').checked
+        }});
+        hideModal(); toast('已保存'); openAdmin('users');
+      } catch (e) { toast(e.message, true); }
+    });
+  });
+  ap.querySelectorAll('button[data-deluid]').forEach(b => b.onclick = () => {
+    const u = data.users.find(x => x.id === b.dataset.deluid);
+    confirmModal('删除用户', '删除「' + u.username + '」及其个人空间全部文件？不可恢复。', async () => {
+      try { await api('/api/admin/user/' + u.id, { method: 'DELETE' }); toast('已删除'); openAdmin('users'); }
+      catch (e) { toast(e.message, true); }
+    });
+  });
+}
+
+async function renderGroups(ap) {
+  const data = await api('/api/admin/groups');
+  const userChips = data.users.map(u => '<label class="toggle"><input type="checkbox" class="gu" value="' + u.id + '"> ' + escapeHtml(u.username) + '</label>').join('');
+  let h = adminHead('群组管理') +
+    '<table class="grid"><thead><tr><th>组名</th><th>成员</th><th>空间使用</th><th>操作</th></tr></thead><tbody>';
+  data.groups.forEach(g => {
+    const mnames = (g.members||[]).map(id => { const u = data.users.find(x => x.id === id); return u ? u.username : ''; }).filter(Boolean);
+    h += '<tr><td>' + escapeHtml(g.name) + '</td><td>' +
+      (mnames.length ? mnames.map(n => '<span class="chip">' + escapeHtml(n) + '</span>').join('') : '<span class="chip off">无成员</span>') +
+      '</td><td>' + fmtSize(g.used) + ' / ' + fmtSize(g.quota) + '</td>' +
+      '<td><button class="link-btn" data-gid="' + g.id + '">编辑</button><button class="link-btn danger" data-delgid="' + g.id + '">删除</button></td></tr>';
+  });
+  h += '</tbody></table>' +
+    '<div class="form-row">' +
+      '<div><label>组名</label><input id="ng_name" placeholder="例如：销售部"></div>' +
+      '<div><label>空间(GB)</label><input id="ng_quota" type="number" value="5" min="1" style="width:90px"></div>' +
+      '<button class="btn-primary" id="ng_add">＋ 创建群组</button>' +
+    '</div></div>';
+  ap.innerHTML = h;
+
+  $('ng_add').onclick = async () => {
+    try {
+      await api('/api/admin/group', { method: 'POST', body: { name: $('ng_name').value, quota: Number($('ng_quota').value) * 1024 * 1024 * 1024 } });
+      toast('已创建'); openAdmin('groups');
+    } catch (e) { toast(e.message, true); }
+  };
+  ap.querySelectorAll('button[data-gid]').forEach(b => b.onclick = () => {
+    const g = data.groups.find(x => x.id === b.dataset.gid);
+    const checks = data.users.map(u => '<label class="toggle"><input type="checkbox" class="gm" value="' + u.id + '" ' + ((g.members||[]).includes(u.id)?'checked':'') + '> ' + escapeHtml(u.username) + '</label>').join('');
+    $('modalTitle').textContent = '编辑群组 · ' + g.name;
+    $('modalBody').innerHTML =
+      '<label>组名</label><input id="eg_name" value="' + escapeHtml(g.name) + '">' +
+      '<label>空间 (GB)</label><input id="eg_quota" type="number" min="1" value="' + Math.max(1, Math.round(g.quota/1024/1024/1024)) + '">' +
+      '<label>成员</label><div style="margin-top:6px">' + (checks || '<span style="color:#999">暂无用户</span>') + '</div>';
+    showModal(async () => {
+      try {
+        await api('/api/admin/group/' + g.id, { method: 'PUT', body: {
+          name: $('eg_name').value, quota: Number($('eg_quota').value) * 1024 * 1024 * 1024,
+          members: Array.from(document.querySelectorAll('.gm:checked')).map(x => x.value)
+        }});
+        hideModal(); toast('已保存'); openAdmin('groups');
+      } catch (e) { toast(e.message, true); }
+    });
+  });
+  ap.querySelectorAll('button[data-delgid]').forEach(b => b.onclick = () => {
+    const g = data.groups.find(x => x.id === b.dataset.delgid);
+    confirmModal('删除群组', '删除「' + g.name + '」及其组空间全部文件？不可恢复。', async () => {
+      try { await api('/api/admin/group/' + g.id, { method: 'DELETE' }); toast('已删除'); openAdmin('groups'); }
+      catch (e) { toast(e.message, true); }
+    });
+  });
+}
+
+async function renderSettings(ap) {
+  const data = await api('/api/admin/settings');
+  const s = data.settings;
+  ap.innerHTML = adminHead('系统设置') +
+    '<div class="form-row"><div><label>网盘名称</label><input id="st_name" value="' + escapeHtml(s.siteName) + '"></div></div>' +
+    '<div class="form-row"><div><label>公共空间配额 (GB)</label><input id="st_quota" type="number" min="1" value="' + Math.max(1, Math.round(s.publicQuota/1024/1024/1024)) + '" style="width:100px"></div></div>' +
+    '<div class="form-row"><label class="toggle"><input type="checkbox" id="st_upload" ' + (s.publicUpload?'checked':'') + '> 允许普通用户向公共空间上传文件</label></div>' +
+    '<div class="form-row"><button class="btn-primary" id="st_save">保存设置</button></div>' +
+    '<div class="form-row" style="color:#999;margin-top:20px">公共空间已使用：' + fmtSize(data.publicUsed) + '</div></div>';
+  $('st_save').onclick = async () => {
+    try {
+      const r = await api('/api/admin/settings', { method: 'PUT', body: {
+        siteName: $('st_name').value, publicQuota: Number($('st_quota').value) * 1024 * 1024 * 1024,
+        publicUpload: $('st_upload').checked
+      }});
+      settings = r.settings; applySettings(); toast('已保存');
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+function renderPassword(ap) {
+  ap.innerHTML = adminHead('修改密码') +
+    '<div style="max-width:320px">' +
+    '<label style="color:#8a9099">原密码</label><input id="pw_old" type="password" style="width:100%;padding:9px;border:1px solid #e3e6ea;border-radius:7px">' +
+    '<label style="color:#8a9099;display:block;margin-top:12px">新密码（至少 6 位）</label><input id="pw_new" type="password" style="width:100%;padding:9px;border:1px solid #e3e6ea;border-radius:7px">' +
+    '<div style="margin-top:16px"><button class="btn-primary" id="pw_save">修改密码</button></div></div></div>';
+  $('pw_save').onclick = async () => {
+    try {
+      await api('/api/changePassword', { method: 'POST', body: { oldPassword: $('pw_old').value, newPassword: $('pw_new').value } });
+      toast('密码已修改，请重新登录'); setTimeout(logoutLocal, 1200);
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+// ---------- Modal ----------
+let modalCb = null;
+function showModal(cb) { modalCb = cb; $('modal').classList.remove('hidden'); }
+function hideModal() { $('modal').classList.add('hidden'); modalCb = null; }
+function confirmModal(title, msg, cb) {
+  $('modalTitle').textContent = title;
+  $('modalBody').innerHTML = '<div style="line-height:1.6">' + escapeHtml(msg) + '</div>';
+  showModal(cb);
+}
+function promptModal(title, label, value, cb) {
+  $('modalTitle').textContent = title;
+  $('modalBody').innerHTML = '<label>' + escapeHtml(label) + '</label><input id="modalInput" value="' + escAttr(value) + '">';
+  showModal(() => cb($('modalInput').value.trim()));
+}
+$('modalOk').onclick = () => {
+  const cb = modalCb;
+  hideModal();
+  if (cb) cb();
+};
+$('modalCancel').onclick = hideModal;
+
+$('logoutBtn').onclick = async () => { try { await api('/api/logout', { method: 'POST' }); } catch {} logoutLocal(); };
+
+function escapeHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function escAttr(s) { return escapeHtml(s); }
+
+// boot
+if (token) enterApp();
