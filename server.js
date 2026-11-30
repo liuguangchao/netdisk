@@ -6,16 +6,35 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+// ROOT=程序目录（代码/前端，固定不动）；DATA_ROOT=数据根目录（可迁移，存 data/ 与 storage/）
 const ROOT = __dirname;
-const DATA_DIR = path.join(ROOT, 'data');
-const STORAGE_DIR = path.join(ROOT, 'storage');
-const PUBLIC_DIR = path.join(STORAGE_DIR, 'public');
-const PERSONAL_DIR = path.join(STORAGE_DIR, 'personal');
-const GROUP_DIR = path.join(STORAGE_DIR, 'groups');
-const TRASH_DIR = path.join(STORAGE_DIR, 'trash');
-const TRASH_PERSONAL_DIR = path.join(TRASH_DIR, 'personal');
-const TRASH_ADMIN_DIR = path.join(TRASH_DIR, 'admin');
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const ROOT_CONFIG_FILE = path.join(ROOT, 'data-root.json');
+const DEFAULT_DATA_ROOT = process.env.NETDISK_DATA_ROOT || ROOT;
+// 读取上次的迁移目标；配置损坏时回退到默认
+let DATA_ROOT = DEFAULT_DATA_ROOT;
+try {
+  const cfg = JSON.parse(fs.readFileSync(ROOT_CONFIG_FILE, 'utf8'));
+  if (cfg && typeof cfg.dataRoot === 'string' && cfg.dataRoot && fs.existsSync(cfg.dataRoot)) {
+    DATA_ROOT = path.resolve(cfg.dataRoot);
+  }
+} catch {}
+
+let DATA_DIR, STORAGE_DIR, PUBLIC_DIR, PERSONAL_DIR, GROUP_DIR, TRASH_DIR, TRASH_PERSONAL_DIR, TRASH_ADMIN_DIR, USERS_FILE;
+function applyDataRoot(newRoot) {
+  DATA_ROOT = path.resolve(newRoot);
+  DATA_DIR = path.join(DATA_ROOT, 'data');
+  STORAGE_DIR = path.join(DATA_ROOT, 'storage');
+  PUBLIC_DIR = path.join(STORAGE_DIR, 'public');
+  PERSONAL_DIR = path.join(STORAGE_DIR, 'personal');
+  GROUP_DIR = path.join(STORAGE_DIR, 'groups');
+  TRASH_DIR = path.join(STORAGE_DIR, 'trash');
+  TRASH_PERSONAL_DIR = path.join(TRASH_DIR, 'personal');
+  TRASH_ADMIN_DIR = path.join(TRASH_DIR, 'admin');
+  USERS_FILE = path.join(DATA_DIR, 'users.json');
+}
+applyDataRoot(DATA_ROOT);
+// 数据迁移期间为 true，拦截其它 API 请求，避免读写到一半的数据
+let migrating = false;
 const PORT = process.env.PORT || 3000;
 
 // ---------- 回收站规则（常量） ----------
@@ -326,6 +345,13 @@ setInterval(cleanupTrash, 10 * 60 * 1000).unref();
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
+// 迁移过程中拒绝其它 API（登录/迁移接口本身除外），防止读写半途数据
+app.use((req, res, next) => {
+  if (migrating && req.path.startsWith('/api/') && req.path !== '/api/admin/migrate-root' && req.path !== '/api/login') {
+    return res.status(503).json({ error: '正在迁移存储目录，请稍后再试' });
+  }
+  next();
+});
 
 // ---------- 认证 ----------
 app.post('/api/login', (req, res) => {
@@ -977,7 +1003,10 @@ app.get('/api/admin/settings', auth, adminOnly, (req, res) => {
     settings: db.settings,
     publicUsed: dirSize(PUBLIC_DIR),
     diskTotal: disk.total,
-    diskFree: disk.free
+    diskFree: disk.free,
+    dataRoot: DATA_ROOT,
+    appDir: ROOT,
+    dataSize: dirSize(DATA_DIR) + dirSize(STORAGE_DIR)
   });
 });
 app.put('/api/admin/settings', auth, adminOnly, (req, res) => {
@@ -988,6 +1017,81 @@ app.put('/api/admin/settings', auth, adminOnly, (req, res) => {
   save();
   res.json({ ok: true, settings: db.settings });
 });
+
+// ---------- 管理员：迁移存储目录 ----------
+// 目标必须是一个已存在的空目录，或不存在（会自动创建）。迁移后成为新的数据根目录，
+// data/ 与 storage/ 会整体搬过去；旧目录保留为 data.migrate-bak / storage.migrate-bak 以便回滚。
+function isInside(child, parent) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+app.post('/api/admin/migrate-root', auth, adminOnly, (req, res) => {
+  if (migrating) return res.status(409).json({ error: '已有迁移任务正在进行' });
+  const { target, password } = req.body || {};
+  // 1. 密码二次确认
+  if (!verifyPassword(password || '', req.user.passwordHash)) return res.status(400).json({ error: '密码错误，无法迁移' });
+  // 2. 目标路径校验
+  if (!target || typeof target !== 'string') return res.status(400).json({ error: '请填写目标目录' });
+  let dest;
+  try { dest = path.resolve(target); } catch { return res.status(400).json({ error: '目标目录无效' }); }
+  if (dest === DATA_ROOT) return res.status(400).json({ error: '目标目录与当前目录相同' });
+  if (isInside(dest, DATA_ROOT) || isInside(DATA_ROOT, dest))
+    return res.status(400).json({ error: '目标目录不能是当前存储目录本身或其上级/子目录，请选择相互独立的目录' });
+  // 绝对盘符根目录不允许（防止误写到 C:\ 下）
+  if (path.dirname(dest) === dest) return res.status(400).json({ error: '不能直接选择磁盘根目录，请在其中新建一个子目录' });
+  // 目标若已存在，必须是空目录
+  if (fs.existsSync(dest)) {
+    let st;
+    try { st = fs.statSync(dest); } catch { return res.status(400).json({ error: '无法访问目标目录' }); }
+    if (!st.isDirectory()) return res.status(400).json({ error: '目标路径不是目录' });
+    if (fs.readdirSync(dest).length > 0) return res.status(400).json({ error: '目标目录非空，请选择空目录或新建一个目录' });
+  }
+  // 3. 磁盘空间检查（复制需要 data+storage 两倍以内的临时空间，保守按 1.2 倍）
+  const need = dirSize(DATA_DIR) + dirSize(STORAGE_DIR);
+  const free = diskUsage(dest).free || 0;
+  if (free && need * 1.2 > free) return res.status(400).json({
+    error: '目标磁盘可用空间不足（需要约 ' + fmtBytes(need) + '，可用 ' + fmtBytes(free) + '）'
+  });
+
+  migrating = true;
+  const stamp = Date.now();
+  const prevDataDir = DATA_DIR, prevStorageDir = STORAGE_DIR; // 切换前记住旧路径，用于备份
+  const newData = path.join(dest, 'data');
+  const newStorage = path.join(dest, 'storage');
+  try {
+    // 4. 复制 data 与 storage 到目标目录
+    fs.mkdirSync(dest, { recursive: true });
+    fs.cpSync(prevDataDir, newData, { recursive: true });
+    fs.cpSync(prevStorageDir, newStorage, { recursive: true });
+    // 5. 校验复制完整性（元数据文件 + 关键目录）
+    if (!fs.existsSync(path.join(newData, 'users.json'))) throw new Error('迁移校验失败：users.json 未复制成功');
+    // 6. 写配置并原子切换运行时路径
+    fs.writeFileSync(ROOT_CONFIG_FILE, JSON.stringify({ dataRoot: dest, migratedAt: stamp }, null, 2), 'utf8');
+    applyDataRoot(dest);
+    // 7. 把旧目录改名备份（不删除，便于回滚）
+    const oldData = path.join(path.dirname(prevDataDir), path.basename(prevDataDir) + '.migrate-bak-' + stamp);
+    const oldStorage = path.join(path.dirname(prevStorageDir), path.basename(prevStorageDir) + '.migrate-bak-' + stamp);
+    const backups = [];
+    try { if (fs.existsSync(prevDataDir)) { fs.renameSync(prevDataDir, oldData); backups.push(oldData); } } catch {}
+    try { if (fs.existsSync(prevStorageDir)) { fs.renameSync(prevStorageDir, oldStorage); backups.push(oldStorage); } } catch {}
+    res.json({ ok: true, dataRoot: DATA_ROOT, backups, movedBytes: need });
+  } catch (e) {
+    // 回滚：清理目标目录中本次复制的内容
+    try { fs.rmSync(newData, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(newStorage, { recursive: true, force: true }); } catch {}
+    res.status(500).json({ error: '迁移失败：' + e.message });
+  } finally {
+    migrating = false;
+  }
+});
+
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(1) + u[i];
+}
 
 app.use(express.static(path.join(ROOT, 'public')));
 

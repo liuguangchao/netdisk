@@ -7,6 +7,11 @@ data/
 # 运行时文件：用户上传的文件
 storage/
 
+# 存储目录迁移配置（含本机绝对路径）与迁移备份
+data-root.json
+data.migrate-bak-*/
+storage.migrate-bak-*/
+
 # 日志与系统文件
 *.log
 .DS_Store

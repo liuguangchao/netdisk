@@ -935,6 +935,18 @@ async function renderSettings(ap) {
       '<div class="stat-card"><div class="stat-label">公共空间可用</div><div class="stat-value ok">' + fmtSize(avail) + '</div></div>' +
       '<div class="stat-card"><div class="stat-label">公共空间总配额</div><div class="stat-value">' + fmtSize(quota) + '</div></div>' +
       '<div class="stat-card"><div class="stat-label">服务器磁盘剩余</div><div class="stat-value ok">' + fmtSize(diskFree) + '</div><div class="stat-sub">共 ' + fmtSize(diskTotal) + '</div></div>' +
+    '</div>' +
+    '<div class="migrate-panel">' +
+      '<h3>存储目录</h3>' +
+      '<div class="hint">当前网盘数据（所有用户、空间文件、回收站）存放在以下目录，程序文件本身不在此列：</div>' +
+      '<div class="dir-box"><div class="dir-path" id="st_dataRoot">' + escapeHtml(data.dataRoot || '') + '</div>' +
+        '<div class="stat-sub">当前数据总量 ' + fmtSize(data.dataSize || 0) + ' · 程序目录 ' + escapeHtml(data.appDir || '') + '</div></div>' +
+      '<div class="hint" style="margin-top:16px"><b>更改存储目录</b><br>' +
+        '填写一个新的<b>空目录</b>（或尚不存在的目录），确认后会把上面全部数据迁移过去，新目录将成为整个网盘的数据根目录。<br>' +
+        '<span class="warn">迁移期间网盘暂停服务；原目录会保留为 .migrate-bak 备份，确认新目录正常后可手动删除。请务必确保目标磁盘空间充足。</span></div>' +
+      '<div class="form-row"><div style="flex:1;min-width:260px"><label>新目录完整路径</label><input type="text" id="st_newroot" placeholder="例如 D:\\netdisk-data"></div></div>' +
+      '<div class="form-row"><div><label>管理员密码（二次确认）</label><input type="password" id="st_rootpwd" style="width:200px"></div></div>' +
+      '<div class="form-row"><button class="btn-danger-solid" id="st_migrate">迁移并切换目录</button></div>' +
     '</div></div>';
   $('st_save').onclick = async () => {
     try {
@@ -944,6 +956,25 @@ async function renderSettings(ap) {
       }});
       settings = r.settings; applySettings(); toast('已保存');
     } catch (e) { toast(e.message, true); }
+  };
+  $('st_migrate').onclick = async () => {
+    const target = $('st_newroot').value.trim();
+    const password = $('st_rootpwd').value;
+    if (!target) { toast('请填写新目录路径', true); return; }
+    if (!password) { toast('请输入管理员密码确认', true); return; }
+    if (!confirm('确定要把全部数据迁移到：\n' + target + '\n\n迁移期间网盘将暂停服务，原目录会保留为备份。请确认目标目录磁盘空间充足。')) return;
+    const btn = $('st_migrate');
+    btn.disabled = true; btn.textContent = '迁移中…';
+    try {
+      const r = await api('/api/admin/migrate-root', { method: 'POST', body: { target, password } });
+      $('st_dataRoot').textContent = r.dataRoot;
+      $('st_newroot').value = ''; $('st_rootpwd').value = '';
+      toast('迁移完成，新目录已生效');
+      setTimeout(() => renderSettings(ap), 800);
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false; btn.textContent = '迁移并切换目录';
+    }
   };
 }
 

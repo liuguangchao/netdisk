@@ -127,6 +127,18 @@ table.grid th { color: var(--muted); font-weight: 500; background: #fafbfc; }
 .stat-value.ok { color: #16a34a; }
 .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
+/* 存储目录 / 迁移面板 */
+.dir-box { background: #f5f7fa; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-top: 8px; }
+.dir-path { font-family: Consolas, Monaco, monospace; font-size: 13px; color: var(--text); word-break: break-all; user-select: all; }
+.migrate-panel { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 18px; }
+.migrate-panel h3 { font-size: 14px; margin: 0 0 4px; }
+.migrate-panel .hint { font-size: 12px; color: var(--muted); line-height: 1.7; margin-bottom: 12px; }
+.migrate-panel .warn { color: #ea580c; }
+.migrate-panel .form-row input[type=text] { min-width: 300px; flex: 1; }
+.btn-danger-solid { background: #dc2626; color: #fff; border: none; padding: 9px 16px; border-radius: 7px; cursor: pointer; font-size: 13px; }
+.btn-danger-solid:hover { background: #b91c1c; }
+.btn-danger-solid:disabled { opacity: .5; cursor: not-allowed; }
+
 /* Viewer (图片大图 / 视频音频在线播放) */
 .viewer { position: fixed; inset: 0; background: rgba(15,18,24,.94); z-index: 120; display: flex; flex-direction: column; }
 .viewer-top { height: 56px; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; color: #fff; border-bottom: 1px solid rgba(255,255,255,.12); flex-shrink: 0; }
