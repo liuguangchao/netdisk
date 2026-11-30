@@ -19,6 +19,14 @@ function previewUrl(p) {
   u.set('token', token);
   return '/api/preview?' + u.toString();
 }
+function downloadUrl(p) {
+  const u = new URLSearchParams();
+  u.set('space', state.space);
+  if (state.groupId) u.set('groupId', state.groupId);
+  u.set('path', p);
+  u.set('token', token);
+  return '/api/download?' + u.toString();
+}
 
 function fmtSize(n) {
   if (n === undefined || n === null) return '-';
@@ -253,7 +261,7 @@ function renderBreadcrumb() {
 
 async function handleAct(act, p) {
   if (act === 'dl') {
-    window.location.href = '/api/download?' + qs({ path: p });
+    window.location.href = downloadUrl(p);
   } else if (act === 'preview') {
     openViewer(p);
   } else if (act === 'del') {
@@ -280,7 +288,7 @@ function openViewer(p) {
   const url = previewUrl(p);
   $('viewerTitle').textContent = name;
   const dl = $('viewerDownload');
-  dl.href = '/api/download?' + qs({ path: p });
+  dl.href = downloadUrl(p);
   dl.setAttribute('download', name);
   const body = $('viewerBody');
   body.innerHTML = '';
@@ -359,29 +367,68 @@ $('batchDeleteBtn').onclick = () => {
     } catch (e) { toast(e.message, true); }
   });
 };
-$('batchMoveBtn').onclick = async () => {
+// 跨空间目标选择弹窗：空间下拉 + 文件夹下拉
+async function pickTarget(title) {
+  const data = await api('/api/targets');
+  const targets = data.targets;
+  if (!targets.length) throw new Error('没有可写入的目标空间');
+  const spaceOpts = targets.map((t, i) =>
+    '<option value="' + i + '" data-space="' + escAttr(t.space) + '" data-gid="' + escAttr(t.groupId) + '">' + escapeHtml(t.label) + '</option>'
+  ).join('');
+  $('modalTitle').textContent = title;
+  $('modalBody').innerHTML =
+    '<label>目标空间</label><select id="targetSpace">' + spaceOpts + '</select>' +
+    '<label>目标文件夹</label><select id="targetFolder"><option value="">（根目录）</option></select>' +
+    '<div style="color:#999;font-size:12px;margin-top:8px">可跨空间操作；同名项目会跳过；目标空间配额不足会被拒绝。</div>';
+  async function loadFolderOpts() {
+    const sel = $('targetSpace');
+    const t = targets[Number(sel.value)];
+    try {
+      const r = await api('/api/folders?' + new URLSearchParams({ space: t.space, groupId: t.groupId }));
+      $('targetFolder').innerHTML = r.folders.map(f =>
+        '<option value="' + escAttr(f) + '">' + (f ? escapeHtml(f) : '（根目录）') + '</option>'
+      ).join('');
+    } catch (e) { $('targetFolder').innerHTML = '<option value="">（根目录）</option>'; }
+  }
+  $('targetSpace').onchange = loadFolderOpts;
+  await loadFolderOpts();
+  return new Promise(resolve => {
+    let settled = false;
+    const done = v => {
+      if (settled) return;
+      settled = true;
+      $('modalCancel').removeEventListener('click', onCancel);
+      resolve(v);
+    };
+    const onCancel = () => done(null);
+    showModal(() => {
+      const sel = $('targetSpace');
+      const t = targets[Number(sel.value)];
+      done({ toSpace: t.space, toGroupId: t.groupId, target: $('targetFolder').value });
+    });
+    $('modalCancel').addEventListener('click', onCancel);
+  });
+}
+
+async function batchTransfer(action) {
   const n = selected.size;
   if (!n) { toast('请先选择项目', true); return; }
   try {
-    const r = await api('/api/folders?' + qs());
-    const opts = r.folders.map(f => '<option value="' + escAttr(f) + '">' + (f ? escapeHtml(f) : '（根目录）') + '</option>').join('');
-    $('modalTitle').textContent = '批量移动 · ' + n + ' 项';
-    $('modalBody').innerHTML = '<label>移动到文件夹</label><select id="moveTarget">' + opts + '</select>' +
-      '<div style="color:#999;font-size:12px;margin-top:8px">不能把文件夹移动到自己内部；同名项目会跳过。</div>';
-    showModal(async () => {
-      try {
-        const target = $('moveTarget').value;
-        const res = await api('/api/batchMove', { method: 'POST', body: {
-          space: state.space, groupId: state.groupId, target,
-          paths: Array.from(selected).map(n => state.path.concat([n]).join('/'))
-        }});
-        toast('已移动 ' + res.ok + ' 项' + (res.fail ? '，跳过 ' + res.fail + ' 项' : ''));
-        if (res.errors && res.errors.length) toast(res.errors[0], true);
-        selected.clear(); loadFiles();
-      } catch (e) { toast(e.message, true); }
-    });
+    const to = await pickTarget((action === 'move' ? '批量移动' : '批量复制') + ' · ' + n + ' 项');
+    if (!to) return;
+    const label = action === 'move' ? '/api/batchMove' : '/api/batchCopy';
+    const res = await api(label, { method: 'POST', body: Object.assign({
+      space: state.space, groupId: state.groupId,
+      paths: Array.from(selected).map(x => state.path.concat([x]).join('/'))
+    }, to) });
+    const verb = action === 'move' ? '移动' : '复制';
+    toast('已' + verb + ' ' + res.ok + ' 项' + (res.fail ? '，跳过 ' + res.fail + ' 项' : ''));
+    if (res.errors && res.errors.length) toast(res.errors[0], true);
+    selected.clear(); loadFiles();
   } catch (e) { toast(e.message, true); }
-};
+}
+$('batchMoveBtn').onclick = () => batchTransfer('move');
+$('batchCopyBtn').onclick = () => batchTransfer('copy');
 
 // ---------- Upload ----------
 $('uploadBtn').onclick = () => $('fileInput').click();

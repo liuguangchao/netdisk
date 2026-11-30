@@ -195,6 +195,22 @@ function dirSize(dir) {
   walk(dir);
   return total;
 }
+function calcSize(p) {
+  try {
+    const st = fs.statSync(p);
+    return st.isDirectory() ? dirSize(p) : st.size;
+  } catch { return 0; }
+}
+function copyRecursive(src, dest) {
+  const st = fs.statSync(src);
+  if (st.isDirectory()) {
+    fs.mkdirSync(dest, { recursive: true });
+    for (const e of fs.readdirSync(src)) copyRecursive(path.join(src, e), path.join(dest, e));
+  } else {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+  }
+}
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -253,7 +269,7 @@ app.get('/api/files', auth, (req, res) => {
       if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
       return a.name.localeCompare(b.name, 'zh-CN');
     });
-    res.json({ items, write: canWrite(space, req.user), del: canDelete(space, req.user, groupId), quota: quotaFor(space, req.user, groupId), used: dirSize(root) });
+    res.json({ items, write: canWrite(space, req.user, groupId), del: canDelete(space, req.user, groupId), quota: quotaFor(space, req.user, groupId), used: dirSize(root) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -262,7 +278,7 @@ app.post('/api/upload', auth, upload.array('files'), (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.body || {};
     if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
-    if (!canWrite(space, req.user)) return res.status(403).json({ error: '没有上传权限' });
+    if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有上传权限' });
     const files = req.files || [];
     if (!files.length) return res.status(400).json({ error: '没有选择文件' });
     const root = spaceRoot(space, req.user, groupId);
@@ -294,7 +310,7 @@ app.get('/api/download', auth, (req, res) => {
 app.post('/api/mkdir', auth, (req, res) => {
   try {
     const { space, groupId = '', path: rel = '', name } = req.body || {};
-    if (!canWrite(space, req.user)) return res.status(403).json({ error: '没有权限' });
+    if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有权限' });
     if (!name || /[\\/:*?"<>|]/.test(name)) return res.status(400).json({ error: '文件夹名称含非法字符' });
     const root = spaceRoot(space, req.user, groupId);
     const target = resolveSafe(root, path.join(rel, name));
@@ -319,7 +335,7 @@ app.post('/api/delete', auth, (req, res) => {
 app.post('/api/rename', auth, (req, res) => {
   try {
     const { space, groupId = '', from, to } = req.body || {};
-    if (!canWrite(space, req.user)) return res.status(403).json({ error: '没有权限' });
+    if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有权限' });
     if (!from || !to) return res.status(400).json({ error: '参数错误' });
     const root = spaceRoot(space, req.user, groupId);
     const src = resolveSafe(root, from);
@@ -354,24 +370,85 @@ app.post('/api/batchDelete', auth, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
+// 列出当前用户可写的所有目标空间（供跨空间移动/复制选择）
+app.get('/api/targets', auth, (req, res) => {
+  const targets = [];
+  if (canWrite('personal', req.user)) targets.push({ space: 'personal', groupId: '', label: '个人空间' });
+  if (canWrite('public', req.user)) targets.push({ space: 'public', groupId: '', label: '公共空间' });
+  for (const g of visibleGroups(req.user)) {
+    if (canWrite('group', req.user, g.id)) targets.push({ space: 'group', groupId: g.id, label: '组：' + g.name });
+  }
+  res.json({ targets });
+});
+
+// 跨空间移动：从源空间移到目标空间（个人 / 公共 / 组 互移）
 app.post('/api/batchMove', auth, (req, res) => {
   try {
-    const { space, groupId = '', paths = [], target: relTarget = '' } = req.body || {};
-    if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
-    if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有移动权限' });
+    const {
+      space, groupId = '', paths = [],
+      toSpace, toGroupId = '', target: relTarget = ''
+    } = req.body || {};
+    if (!['public', 'personal', 'group'].includes(space) || !['public', 'personal', 'group'].includes(toSpace))
+      return res.status(400).json({ error: '空间类型错误' });
+    if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有源空间操作权限' });
+    if (!canWrite(toSpace, req.user, toGroupId)) return res.status(403).json({ error: '没有目标空间写入权限' });
     if (!Array.isArray(paths) || !paths.length) return res.status(400).json({ error: '未选择项目' });
-    const root = spaceRoot(space, req.user, groupId);
-    const targetDir = resolveSafe(root, relTarget);
+    const srcRoot = spaceRoot(space, req.user, groupId);
+    const dstRoot = spaceRoot(toSpace, req.user, toGroupId);
+    fs.mkdirSync(dstRoot, { recursive: true });
+    const targetDir = resolveSafe(dstRoot, relTarget);
     if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) return res.status(400).json({ error: '目标文件夹不存在' });
+    const sameSpace = srcRoot === dstRoot;
+    const quota = quotaFor(toSpace, req.user, toGroupId);
+    const incoming = paths.reduce((s, rel) => { try { return s + calcSize(resolveSafe(srcRoot, rel)); } catch { return s; } }, 0);
+    if (quota && (space !== toSpace ? dirSize(dstRoot) : dirSize(dstRoot) - incoming) + incoming > quota)
+      return res.status(413).json({ error: '目标空间配额不足，请先清理文件或联系管理员' });
     let ok = 0, fail = 0; const errors = [];
     for (const rel of paths) {
-      const src = resolveSafe(root, rel);
-      if (src === root) { fail++; continue; }
-      // 不能把文件夹移动到自己或自己的子目录
-      if (src === targetDir || targetDir.startsWith(src + path.sep)) { fail++; errors.push('不能移动到自身内部'); continue; }
+      const src = resolveSafe(srcRoot, rel);
+      if (src === srcRoot) { fail++; continue; }
+      // 同空间移动时，不能把文件夹移动到自己或自己的子目录
+      if (sameSpace && (src === targetDir || targetDir.startsWith(src + path.sep))) { fail++; errors.push('不能移动到自身内部'); continue; }
       const dest = path.join(targetDir, path.basename(src));
       if (fs.existsSync(dest)) { fail++; errors.push('目标已存在：' + path.basename(src)); continue; }
       try { fs.renameSync(src, dest); ok++; } catch { fail++; errors.push('移动失败：' + path.basename(src)); }
+    }
+    res.json({ ok, fail, errors: errors.slice(0, 10) });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// 跨空间复制：从源空间复制到目标空间（源不动）
+app.post('/api/batchCopy', auth, (req, res) => {
+  try {
+    const {
+      space, groupId = '', paths = [],
+      toSpace, toGroupId = '', target: relTarget = ''
+    } = req.body || {};
+    if (!['public', 'personal', 'group'].includes(space) || !['public', 'personal', 'group'].includes(toSpace))
+      return res.status(400).json({ error: '空间类型错误' });
+    if (!canWrite(toSpace, req.user, toGroupId)) return res.status(403).json({ error: '没有目标空间写入权限' });
+    if (!Array.isArray(paths) || !paths.length) return res.status(400).json({ error: '未选择项目' });
+    const srcRoot = spaceRoot(space, req.user, groupId);
+    const dstRoot = spaceRoot(toSpace, req.user, toGroupId);
+    fs.mkdirSync(dstRoot, { recursive: true });
+    const targetDir = resolveSafe(dstRoot, relTarget);
+    if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) return res.status(400).json({ error: '目标文件夹不存在' });
+    const sameSpace = srcRoot === dstRoot;
+    const quota = quotaFor(toSpace, req.user, toGroupId);
+    const incoming = paths.reduce((s, rel) => { try { return s + calcSize(resolveSafe(srcRoot, rel)); } catch { return s; } }, 0);
+    if (quota && dirSize(dstRoot) + incoming > quota)
+      return res.status(413).json({ error: '目标空间配额不足，请先清理文件或联系管理员' });
+    let ok = 0, fail = 0; const errors = [];
+    for (const rel of paths) {
+      const src = resolveSafe(srcRoot, rel);
+      if (src === srcRoot) { fail++; continue; }
+      if (sameSpace) {
+        const dest = path.join(targetDir, path.basename(src));
+        if (dest === src || src.startsWith(dest + path.sep)) { fail++; errors.push('不能复制到自身内部'); continue; }
+      }
+      let dest = path.join(targetDir, path.basename(src));
+      if (fs.existsSync(dest)) { fail++; errors.push('目标已存在：' + path.basename(src)); continue; }
+      try { copyRecursive(src, dest); ok++; } catch { fail++; errors.push('复制失败：' + path.basename(src)); }
     }
     res.json({ ok, fail, errors: errors.slice(0, 10) });
   } catch (e) { res.status(400).json({ error: e.message }); }
