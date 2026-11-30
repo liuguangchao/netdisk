@@ -643,6 +643,8 @@ async function renderSettings(ap) {
   const used = data.publicUsed || 0;
   const quota = s.publicQuota || 0;
   const avail = Math.max(0, quota - used);
+  const diskFree = data.diskFree || 0;
+  const diskTotal = data.diskTotal || 0;
   ap.innerHTML = adminHead('系统设置') +
     '<div class="form-row"><div><label>网盘名称</label><input id="st_name" value="' + escapeHtml(s.siteName) + '"></div></div>' +
     '<div class="form-row"><div><label>公共空间配额 (GB)</label><input id="st_quota" type="number" min="1" value="' + Math.max(1, Math.round(s.publicQuota/1024/1024/1024)) + '" style="width:100px"></div></div>' +
@@ -652,6 +654,7 @@ async function renderSettings(ap) {
       '<div class="stat-card"><div class="stat-label">公共空间已使用</div><div class="stat-value">' + fmtSize(used) + '</div></div>' +
       '<div class="stat-card"><div class="stat-label">公共空间可用</div><div class="stat-value ok">' + fmtSize(avail) + '</div></div>' +
       '<div class="stat-card"><div class="stat-label">公共空间总配额</div><div class="stat-value">' + fmtSize(quota) + '</div></div>' +
+      '<div class="stat-card"><div class="stat-label">服务器磁盘剩余</div><div class="stat-value ok">' + fmtSize(diskFree) + '</div><div class="stat-sub">共 ' + fmtSize(diskTotal) + '</div></div>' +
     '</div></div>';
   $('st_save').onclick = async () => {
     try {

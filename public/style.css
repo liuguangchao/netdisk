@@ -110,6 +110,7 @@ table.grid th { color: var(--muted); font-weight: 500; background: #fafbfc; }
 .stat-label { font-size: 12px; color: var(--muted); }
 .stat-value { font-size: 22px; font-weight: 600; margin-top: 6px; }
 .stat-value.ok { color: #16a34a; }
+.stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
 /* Viewer (图片大图 / 视频音频在线播放) */
 .viewer { position: fixed; inset: 0; background: rgba(15,18,24,.94); z-index: 120; display: flex; flex-direction: column; }
@@ -131,6 +132,8 @@ table.grid th { color: var(--muted); font-weight: 500; background: #fafbfc; }
 .modal-title { font-size: 17px; font-weight: 600; margin-bottom: 14px; }
 .modal-body label { display: block; color: var(--muted); margin: 10px 0 5px; }
 .modal-body input, .modal-body select { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 14px; }
+/* 弹框内复选框保持原生尺寸，避免 width:100% 导致文字换行 */
+.modal-body input[type=checkbox] { width: auto; padding: 0; }
 /* 标签与复选项同一水平线（编辑用户群组 / 群组管理成员） */
 .check-field { display: flex; align-items: flex-start; gap: 12px; margin-top: 12px; }
 .check-label { flex: 0 0 72px; color: var(--muted); padding-top: 6px; white-space: nowrap; }

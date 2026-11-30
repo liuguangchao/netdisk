@@ -654,8 +654,24 @@ app.delete('/api/admin/group/:id', auth, adminOnly, (req, res) => {
 });
 
 // ---------- 管理员：设置 ----------
+// 服务器所在磁盘的总容量与可用容量（statfs 需 Node 18.15+）
+function diskUsage(dir) {
+  try {
+    const st = fs.statfsSync(dir);
+    return {
+      total: st.blocks * st.bsize,          // 总容量
+      free: st.bavail * st.bsize            // 普通用户可用容量
+    };
+  } catch { return { total: 0, free: 0 }; }
+}
 app.get('/api/admin/settings', auth, adminOnly, (req, res) => {
-  res.json({ settings: db.settings, publicUsed: dirSize(PUBLIC_DIR) });
+  const disk = diskUsage(STORAGE_DIR);
+  res.json({
+    settings: db.settings,
+    publicUsed: dirSize(PUBLIC_DIR),
+    diskTotal: disk.total,
+    diskFree: disk.free
+  });
 });
 app.put('/api/admin/settings', auth, adminOnly, (req, res) => {
   const b = req.body || {};
