@@ -1212,21 +1212,32 @@ function fmtBytes(n) {
 
 app.use(express.static(path.join(ROOT, 'public')));
 
-app.listen(PORT, '0.0.0.0', () => {
+// 监听 :: 双栈：同时接受 IPv4 与 IPv6 连接（Windows/Linux 默认 IPV6_V6ONLY=0）
+// 仅绑 0.0.0.0 会导致有公网 IPv6 也无法从 IPv6 访问网盘
+app.listen(PORT, '::', () => {
   const os = require('os');
   const nets = os.networkInterfaces();
   const candidates = [];
+  const v6Candidates = [];
   for (const name of Object.keys(nets)) {
-    if (/docker|wsl|vethernet|singbox|tun|loopback|virtual/i.test(name)) continue;
+    if (/docker|wsl|vethernet|singbox|tun|loopback|virtual|hyper-v/i.test(name)) continue;
     for (const n of nets[name] || []) {
-      if (n.family === 'IPv4' && !n.internal) candidates.push(n.address);
+      const fam = n.family;
+      if (fam === 'IPv4' && !n.internal) candidates.push(n.address);
+      // 只收公网 IPv6（2000::/3），排除 fe80 链路本地 与 ::1
+      if ((fam === 'IPv6' || fam === 6) && !n.internal &&
+          !/^fe80/i.test(n.address) && /^[23][0-9a-f]{1,3}:/i.test(n.address)) {
+        v6Candidates.push(n.address);
+      }
     }
   }
   const lan = candidates[0] || '';
+  const v6 = v6Candidates[0] || '';
   console.log('=========================================');
   console.log('  网盘已启动');
   console.log('  本机访问: http://localhost:' + PORT);
   if (lan) console.log('  局域网访问: http://' + lan + ':' + PORT);
+  if (v6) console.log('  IPv6 访问: http://[' + v6 + ']:' + PORT);
   console.log('  默认管理员: admin / admin123（登录后请立即修改密码）');
   console.log('=========================================');
 });
