@@ -9,6 +9,11 @@ let viewContext = ''; // 顶部用户下拉所属视图：'space'（个人空间
 let selected = new Set();
 let allUsers = []; // 管理员可见的用户列表，供"查看他人空间/垃圾站"下拉使用
 
+// 记住当前视图：刷新后恢复到离开时的界面（文件空间/垃圾站/管理面板）
+const VIEW_KEY = 'nd_view';
+function saveView(v) { try { localStorage.setItem(VIEW_KEY, JSON.stringify(v)); } catch {} }
+function loadView() { try { return JSON.parse(localStorage.getItem(VIEW_KEY) || 'null'); } catch { return null; } }
+
 function isImage(name) { return ['jpg','jpeg','png','gif','webp','bmp','svg'].includes((name.split('.').pop() || '').toLowerCase()); }
 // 列表缩略图只给小图加载：预览接口返回的是原图，大图（如 33MB 的海报.jpg）直接塞进
 // <img> 会让浏览器同时下载并解码几十张原图，页面卡死。超过阈值的改用图标，点开才看原图。
@@ -133,7 +138,7 @@ function apiUpload(fd, url, onProgress) {
 }
 
 function logoutLocal() {
-  token = ''; localStorage.removeItem('nd_token');
+  token = ''; localStorage.removeItem('nd_token'); localStorage.removeItem(VIEW_KEY);
   $('appView').classList.add('hidden');
   $('loginView').classList.remove('hidden');
 }
@@ -167,7 +172,23 @@ async function enterApp() {
     groups = sp.groups;
     renderSidebar();
     applySettings();
-    navigate('personal', '');
+    // 恢复刷新前的视图；校验有效性，失效则回退个人空间
+    const v = loadView();
+    const isAdmin = me && me.role === 'admin';
+    if (!v) { navigate('personal', ''); return; }
+    if (v.view === 'admin') {
+      if (isAdmin) openAdmin(v.which || 'users');
+      else navigate('personal', '');
+    } else if (v.view === 'trash') {
+      if (v.mode === 'admin' && !isAdmin) navigate('personal', '');
+      else { state.ownerId = v.ownerId || ''; openTrash(v.mode || 'personal', true); }
+    } else {
+      // 文件空间：校验空间/群组是否仍有效
+      const space = v.space || 'personal';
+      const gid = v.groupId || '';
+      if (space === 'group' && !groups.some(g => g.id === gid)) navigate('personal', '');
+      else navigate(space, gid, Array.isArray(v.path) ? v.path : [], v.ownerId || '');
+    }
   } catch (err) { toast(err.message, true); }
 }
 
@@ -282,6 +303,7 @@ async function navigate(space, gid, pathArr, ownerId) {
   state.path = pathArr || [];
   // 仅管理员在个人空间可指定 ownerId；离开个人空间自动清空
   state.ownerId = (space === 'personal' && me && me.role === 'admin' && ownerId) ? ownerId : '';
+  saveView({ view: 'files', space, groupId: state.groupId, path: state.path, ownerId: state.ownerId });
   // 顶部用户下拉：仅管理员在个人空间/个人垃圾站显示
   viewContext = (space === 'personal' && me && me.role === 'admin') ? 'space' : '';
   activeNav(space, state.groupId);
@@ -895,6 +917,7 @@ async function openTrash(mode, keepOwner) {
     viewContext = '';
     state.ownerId = '';
   }
+  saveView({ view: 'trash', mode, ownerId: state.ownerId });
   activeTrashNav(mode);
   await updateViewUserSelect();
   let trashTitle = mode === 'admin' ? '管理员回收站' : '我的垃圾站';
@@ -1034,6 +1057,7 @@ function adminHead(title) { return '<div class="admin-card"><h2>' + title + '</h
 async function openAdmin(which) {
   if (which === 'adminTrash') return openTrash('admin');
   state.admin = which;
+  saveView({ view: 'admin', which });
   document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
   const navEl = document.querySelector('.nav-item[data-admin="' + which + '"]') ||
                 document.querySelector('.nav-item[data-account="' + which + '"]');
