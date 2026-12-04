@@ -62,12 +62,12 @@ function fmtTime(ms) {
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
 let toastTimer;
-function toast(msg, err) {
+function toast(msg, err, sticky) {
   const t = $('toast');
   t.textContent = msg;
   t.className = 'toast' + (err ? ' err' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
+  if (!sticky) toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
 }
 // 管理员查看他人个人空间时，文件类接口需带上 ownerId（后端据此代理到目标用户空间）。
 // 用白名单限定，避免影响管理接口。
@@ -675,7 +675,13 @@ $('batchCopyBtn').onclick = () => batchTransfer('copy');
 $('batchDownloadBtn').onclick = async () => {
   const n = selected.size;
   if (!n) { toast('请先选择项目', true); return; }
-  toast('正在打包 ' + n + ' 项…');
+  // 打包大文件夹可能耗时数分钟，用持续提示 + 计时，避免用户以为卡死
+  const started = Date.now();
+  let tick = setInterval(() => {
+    const s = Math.floor((Date.now() - started) / 1000);
+    toast('正在打包 ' + n + ' 项，已用 ' + s + ' 秒。文件较大时请耐心等待，请勿关闭页面…', false, true);
+  }, 1000);
+  toast('正在打包 ' + n + ' 项，请稍候…（大文件可能需要几分钟）', false, true);
   try {
     const res = await fetch('/api/batchDownload', {
       method: 'POST',
@@ -690,6 +696,7 @@ $('batchDownloadBtn').onclick = async () => {
       try { const d = await res.json(); msg = d.error || msg; } catch {}
       throw new Error(msg);
     }
+    toast('打包完成，正在接收文件…', false, true);
     const blob = await res.blob();
     const cd = res.headers.get('Content-Disposition') || '';
     const m = /filename="([^"]+)"/.exec(cd);
@@ -701,6 +708,7 @@ $('batchDownloadBtn').onclick = async () => {
     setTimeout(() => URL.revokeObjectURL(url), 30 * 1000);
     toast('下载已开始');
   } catch (e) { toast(e.message, true); }
+  finally { clearInterval(tick); }
 };
 
 // ---------- Upload ----------

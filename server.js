@@ -742,7 +742,8 @@ app.post('/api/batchDownload', authAsActor, (req, res) => {
     res.setHeader('Content-Disposition', 'attachment; filename="' + zipName + '"');
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
-    const archive = archiver('zip', { zlib: { level: 6 } });
+    // 只打包不压缩：网盘里多是 JPG/MP4 等已压缩格式，再压缩几乎无收益却极慢
+    const archive = archiver('zip', { store: true });
     archive.on('error', err => { try { res.destroy(err); } catch {} });
     archive.pipe(res);
 
