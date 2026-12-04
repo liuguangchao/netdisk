@@ -1,0 +1,19 @@
+[Unit]
+Description=LAN Netdisk (Node.js)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 按实际安装路径修改 WorkingDirectory 和 ExecStart
+WorkingDirectory=/opt/netdisk
+ExecStart=/usr/bin/node /opt/netdisk/server.js
+Restart=on-failure
+RestartSec=5
+User=root
+Environment=PORT=3000
+# 如需自定义数据目录，取消下一行注释
+# Environment=NETDISK_DATA_ROOT=/opt/netdisk-data
+
+[Install]
+WantedBy=multi-user.target
