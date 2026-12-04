@@ -834,7 +834,6 @@ async function doUpload(entries, emptyDirs = []) {
 
     // 进度浮层，按字节聚合整体进度
     const totalBytes = items.reduce((s, x) => s + (x.file.size || 0), 0);
-    let uploadedBytes = 0;
     const overlay = $('uploadOverlay');
     const fill = $('uploadBarFill');
     const pct = $('uploadPct');
@@ -845,25 +844,37 @@ async function doUpload(entries, emptyDirs = []) {
 
     let done = 0;
     const failed = [];
-    for (const { file, dirRel, name } of items) {
-      const fd = new FormData();
-      fd.append('space', meta.space);
-      fd.append('groupId', meta.groupId);
-      fd.append('path', joinPath(dirRel));
-      fd.append('files', file, name);
-      const sz = file.size || 0;
-      try {
-        await apiUpload(fd, '/api/upload', (ratio) => {
-          const overall = totalBytes ? (uploadedBytes + ratio * sz) / totalBytes : 0;
-          fill.style.width = (overall * 100).toFixed(1) + '%';
-          pct.textContent = Math.round(overall * 100) + '%  ·  ' + fmtSize(uploadedBytes + ratio * sz) + ' / ' + fmtSize(totalBytes);
-        });
-        done++;
-      } catch (e) {
-        failed.push(name + '（' + e.message + '）');
+    // 并发 5 个上传：每个文件一个进度槽位，总进度 = 各槽位之和 / 总字节
+    const CONCURRENCY = 5;
+    const progress = new Array(items.length).fill(0);
+    const updateProgress = () => {
+      const uploaded = progress.reduce((s, x) => s + x, 0);
+      const ratio = totalBytes ? uploaded / totalBytes : 1;
+      fill.style.width = (ratio * 100).toFixed(1) + '%';
+      pct.textContent = Math.round(ratio * 100) + '%  ·  ' + fmtSize(uploaded) + ' / ' + fmtSize(totalBytes);
+    };
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < items.length) {
+        const i = cursor++;
+        const { file, dirRel, name } = items[i];
+        const fd = new FormData();
+        fd.append('space', meta.space);
+        fd.append('groupId', meta.groupId);
+        fd.append('path', joinPath(dirRel));
+        fd.append('files', file, name);
+        const sz = file.size || 0;
+        try {
+          await apiUpload(fd, '/api/upload', (ratio) => { progress[i] = ratio * sz; updateProgress(); });
+          progress[i] = sz;
+          done++;
+        } catch (e) {
+          failed.push(name + '（' + e.message + '）');
+          progress[i] = sz;
+        }
       }
-      uploadedBytes += sz;
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker()));
     fill.style.width = '100%'; pct.textContent = '100%';
     overlay.classList.add('hidden');
     let msg = '上传完成 ' + done + ' 个文件' + (dirs.length ? '、' + dirs.length + ' 个文件夹' : '');
