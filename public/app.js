@@ -824,47 +824,55 @@ async function doUpload(entries, emptyDirs = []) {
       }
     }
 
-    // 2. 按目标目录分组文件，每组一次上传（path=目标目录，files 用纯文件名）
-    const groups = new Map();
-    entries.forEach(({ file, relPath }) => {
+    // 2. 逐个文件上传：每个文件一次请求，单个失败不影响其它，最后汇总失败清单。
+    //    关键：后端已改流式落盘，逐个传不会撑爆内存；分组批量传会让一组大文件同时进内存。
+    const items = entries.map(({ file, relPath }) => {
       const s = String(relPath || file.name);
       const idx = s.lastIndexOf('/');
-      const dirRel = idx >= 0 ? s.slice(0, idx) : '';
-      const name = idx >= 0 ? s.slice(idx + 1) : s;
-      if (!groups.has(dirRel)) groups.set(dirRel, []);
-      groups.get(dirRel).push({ file, name });
+      return { file, dirRel: idx >= 0 ? s.slice(0, idx) : '', name: idx >= 0 ? s.slice(idx + 1) : s };
     });
 
-    // 显示进度浮层，按字节聚合所有分组的整体进度
-    const totalBytes = entries.reduce((s, x) => s + (x.file.size || 0), 0);
+    // 进度浮层，按字节聚合整体进度
+    const totalBytes = items.reduce((s, x) => s + (x.file.size || 0), 0);
     let uploadedBytes = 0;
     const overlay = $('uploadOverlay');
     const fill = $('uploadBarFill');
     const pct = $('uploadPct');
     const title = $('uploadTitle');
-    title.textContent = '正在上传 ' + entries.length + ' 个文件（' + fmtSize(totalBytes) + '）';
+    title.textContent = '正在上传 ' + items.length + ' 个文件（' + fmtSize(totalBytes) + '）';
     fill.style.width = '0%'; pct.textContent = '0%';
     overlay.classList.remove('hidden');
 
     let done = 0;
-    for (const [dirRel, files] of groups) {
+    const failed = [];
+    for (const { file, dirRel, name } of items) {
       const fd = new FormData();
       fd.append('space', meta.space);
       fd.append('groupId', meta.groupId);
       fd.append('path', joinPath(dirRel));
-      files.forEach(({ file, name }) => fd.append('files', file, name));
-      const groupBytes = files.reduce((s, x) => s + (x.file.size || 0), 0);
-      const res = await apiUpload(fd, '/api/upload', (ratio) => {
-        const overall = totalBytes ? (uploadedBytes + ratio * groupBytes) / totalBytes : 0;
-        fill.style.width = (overall * 100).toFixed(1) + '%';
-        pct.textContent = Math.round(overall * 100) + '%  ·  ' + fmtSize(uploadedBytes + ratio * groupBytes) + ' / ' + fmtSize(totalBytes);
-      });
-      uploadedBytes += groupBytes;
-      done += res.count;
+      fd.append('files', file, name);
+      const sz = file.size || 0;
+      try {
+        await apiUpload(fd, '/api/upload', (ratio) => {
+          const overall = totalBytes ? (uploadedBytes + ratio * sz) / totalBytes : 0;
+          fill.style.width = (overall * 100).toFixed(1) + '%';
+          pct.textContent = Math.round(overall * 100) + '%  ·  ' + fmtSize(uploadedBytes + ratio * sz) + ' / ' + fmtSize(totalBytes);
+        });
+        done++;
+      } catch (e) {
+        failed.push(name + '（' + e.message + '）');
+      }
+      uploadedBytes += sz;
     }
     fill.style.width = '100%'; pct.textContent = '100%';
     overlay.classList.add('hidden');
-    toast('上传完成 ' + done + ' 个文件' + (dirs.length ? '、' + dirs.length + ' 个文件夹' : ''));
+    let msg = '上传完成 ' + done + ' 个文件' + (dirs.length ? '、' + dirs.length + ' 个文件夹' : '');
+    if (failed.length) {
+      msg += '；失败 ' + failed.length + ' 个：' + failed.slice(0, 5).join('；') + (failed.length > 5 ? ' 等' : '');
+      toast(msg, true);
+    } else {
+      toast(msg);
+    }
     loadFiles();
   } catch (e) {
     $('uploadOverlay').classList.add('hidden');

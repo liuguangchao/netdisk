@@ -519,7 +519,31 @@ app.get('/api/files', authAsActor, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 * 1024, files: 2000 } });
+// 流式落盘：文件直接写临时目录（不进内存），校验通过后再移动/重命名到目标。
+// 临时目录放在数据根下，与 storage 同一文件系统，rename 是 O(1)；跟随数据迁移动态取路径。
+function uploadTmpDir() { return path.join(DATA_ROOT, '.upload-tmp'); }
+function ensureUploadTmp() { const d = uploadTmpDir(); fs.mkdirSync(d, { recursive: true }); return d; }
+// 启动时清理上次遗留的临时文件（上传中断/崩溃残留）
+try {
+  const td = uploadTmpDir();
+  if (fs.existsSync(td)) for (const f of fs.readdirSync(td)) { try { fs.unlinkSync(path.join(td, f)); } catch {} }
+} catch {}
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => { try { cb(null, ensureUploadTmp()); } catch (e) { cb(e); } },
+    filename: (req, file, cb) => cb(null, crypto.randomBytes(16).toString('hex') + '.part')
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 * 1024, files: 2000 }
+});
+// 同盘 rename，跨盘(EXDEV)降级为复制后删除
+function moveFile(src, dest) {
+  try { fs.renameSync(src, dest); return; }
+  catch (e) {
+    if (e.code !== 'EXDEV') throw e;
+    fs.copyFileSync(src, dest);
+    try { fs.unlinkSync(src); } catch {}
+  }
+}
 // 清洗相对路径：统一 / 分隔符，去掉开头 ./ 与首尾 /，拒绝空段与 . / ..（防目录穿越）
 function safeRelPath(raw) {
   const s = String(raw || '').replace(/\\/g, '/');
@@ -530,12 +554,15 @@ function safeRelPath(raw) {
   return parts.join('/');
 }
 app.post('/api/upload', authAsActor, upload.array('files'), (req, res) => {
+  const files = req.files || [];
+  const cleanup = () => { for (const f of files) { try { if (f.path) fs.unlinkSync(f.path); } catch {} } };
   try {
     const { space, groupId = '', path: rel = '' } = req.body || {};
-    if (!['public', 'personal', 'group'].includes(space)) return res.status(400).json({ error: '空间类型错误' });
-    if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有上传权限' });
-    const files = req.files || [];
-    if (!files.length) return res.status(400).json({ error: '没有选择文件' });
+    if (!['public', 'personal', 'group'].includes(space)) { cleanup(); return res.status(400).json({ error: '空间类型错误' }); }
+    if (!canWrite(space, req.user, groupId)) { cleanup(); return res.status(403).json({ error: '没有上传权限' }); }
+    // 允许「只有空目录、没有文件」的请求（前端逐文件上传后，空目录会单独提交一次）
+    const hasEmptyDirs = req.body.emptyDirs !== undefined && req.body.emptyDirs !== '';
+    if (!files.length && !hasEmptyDirs) return res.status(400).json({ error: '没有选择文件' });
     // 前端为每个文件附带 relPath（浏览器 File.webkitRelativePath / 拖拽目录递归得到的路径）
     // multer 的 req.body 里同名 field 会以数组形式出现
     let relPaths = req.body.relPaths;
@@ -543,9 +570,9 @@ app.post('/api/upload', authAsActor, upload.array('files'), (req, res) => {
     const root = spaceRoot(space, req.user, groupId);
     const target = resolveSafe(root, rel);
     fs.mkdirSync(target, { recursive: true });
-    const incoming = files.reduce((s, f) => s + f.size, 0);
+    const incoming = files.reduce((s, f) => s + (f.size || 0), 0);
     const quota = quotaFor(space, req.user, groupId);
-    if (quota && usedFor(space, req.user, groupId) + incoming > quota) return res.status(413).json({ error: '空间配额不足（回收站也占用空间），请先清理垃圾站或联系管理员' });
+    if (quota && usedFor(space, req.user, groupId) + incoming > quota) { cleanup(); return res.status(413).json({ error: '空间配额不足（回收站也占用空间），请先清理垃圾站或联系管理员' }); }
     let count = 0;
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
@@ -554,7 +581,7 @@ app.post('/api/upload', authAsActor, upload.array('files'), (req, res) => {
       const relPart = safeRelPath(relFromFile) || path.basename(decodeName(f.originalname));
       const dest = resolveSafe(target, relPart);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, f.buffer);
+      moveFile(f.path, dest);   // 流式落盘的临时文件移动到目标，不再 f.buffer
       count++;
     }
     // 空文件夹：前端把目录树里没有任何文件的空目录列出来，这里补建
@@ -565,7 +592,18 @@ app.post('/api/upload', authAsActor, upload.array('files'), (req, res) => {
       if (relPart) fs.mkdirSync(resolveSafe(target, relPart), { recursive: true });
     }
     res.json({ ok: true, count });
-  } catch (e) { res.status(400).json({ error: e.message }); }
+  } catch (e) {
+    cleanup();  // 出错时清掉所有临时文件，避免残留
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// multer 层错误（如单文件超限 LIMIT_FILE_SIZE、文件数超限）：仍需清理已落盘的临时文件
+app.use('/api/upload', (err, req, res, next) => {
+  for (const f of (req.files || [])) { try { if (f.path) fs.unlinkSync(f.path); } catch {} }
+  if (err && err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: '单个文件超过 5GB 上限' });
+  if (err && err.code === 'LIMIT_FILE_COUNT') return res.status(413).json({ error: '单次上传文件数超过 2000 个' });
+  next(err);
 });
 
 app.get('/api/download', authAsActor, (req, res) => {
