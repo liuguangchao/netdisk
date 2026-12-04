@@ -57,12 +57,14 @@
       <div class="topbar-actions">
         <button id="newFolderBtn" class="btn-ghost">＋ 新建文件夹</button>
         <button id="uploadBtn" class="btn-primary">↑ 上传</button>
+        <button id="uploadFolderBtn" class="btn-ghost">↑ 上传文件夹</button>
         <input id="fileInput" type="file" multiple hidden>
+        <input id="folderInput" type="file" webkitdirectory directory multiple hidden>
       </div>
     </header>
 
     <div id="dropzone" class="dropzone">
-      <div class="drop-inner">把文件拖到这里上传</div>
+      <div class="drop-inner">把文件或文件夹拖到这里上传（保留目录结构）</div>
     </div>
 
     <div id="adminPanel" class="admin-panel hidden"></div>

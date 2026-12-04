@@ -517,7 +517,16 @@ app.get('/api/files', authAsActor, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024, files: 100 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024, files: 2000 } });
+// 清洗相对路径：统一 / 分隔符，去掉开头 ./ 与首尾 /，拒绝空段与 . / ..（防目录穿越）
+function safeRelPath(raw) {
+  const s = String(raw || '').replace(/\\/g, '/');
+  const parts = s.split('/').filter(p => p !== '' && p !== '.');
+  if (!parts.length) return '';
+  if (parts.some(p => p === '..')) throw new Error('非法路径');
+  if (parts.some(p => /[\\:*?"<>|]/.test(p))) throw new Error('文件名含非法字符');
+  return parts.join('/');
+}
 app.post('/api/upload', authAsActor, upload.array('files'), (req, res) => {
   try {
     const { space, groupId = '', path: rel = '' } = req.body || {};
@@ -525,6 +534,10 @@ app.post('/api/upload', authAsActor, upload.array('files'), (req, res) => {
     if (!canWrite(space, req.user, groupId)) return res.status(403).json({ error: '没有上传权限' });
     const files = req.files || [];
     if (!files.length) return res.status(400).json({ error: '没有选择文件' });
+    // 前端为每个文件附带 relPath（浏览器 File.webkitRelativePath / 拖拽目录递归得到的路径）
+    // multer 的 req.body 里同名 field 会以数组形式出现
+    let relPaths = req.body.relPaths;
+    if (relPaths !== undefined && !Array.isArray(relPaths)) relPaths = [relPaths];
     const root = spaceRoot(space, req.user, groupId);
     const target = resolveSafe(root, rel);
     fs.mkdirSync(target, { recursive: true });
@@ -532,10 +545,22 @@ app.post('/api/upload', authAsActor, upload.array('files'), (req, res) => {
     const quota = quotaFor(space, req.user, groupId);
     if (quota && usedFor(space, req.user, groupId) + incoming > quota) return res.status(413).json({ error: '空间配额不足（回收站也占用空间），请先清理垃圾站或联系管理员' });
     let count = 0;
-    for (const f of files) {
-      const dest = path.join(target, path.basename(decodeName(f.originalname)));
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      // 优先用前端给的目录相对路径；没有则退回原文件名（兼容旧客户端/单文件上传）
+      const relFromFile = relPaths && relPaths[i] !== undefined ? relPaths[i] : decodeName(f.originalname);
+      const relPart = safeRelPath(relFromFile) || path.basename(decodeName(f.originalname));
+      const dest = resolveSafe(target, relPart);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, f.buffer);
       count++;
+    }
+    // 空文件夹：前端把目录树里没有任何文件的空目录列出来，这里补建
+    let emptyDirs = req.body.emptyDirs;
+    if (emptyDirs !== undefined && !Array.isArray(emptyDirs)) emptyDirs = [emptyDirs];
+    for (const d of emptyDirs || []) {
+      const relPart = safeRelPath(d);
+      if (relPart) fs.mkdirSync(resolveSafe(target, relPart), { recursive: true });
     }
     res.json({ ok: true, count });
   } catch (e) { res.status(400).json({ error: e.message }); }

@@ -265,6 +265,7 @@ async function navigate(space, gid, pathArr, ownerId) {
   $('filePanel').classList.remove('hidden');
   $('newFolderBtn').classList.remove('hidden');
   $('uploadBtn').classList.remove('hidden');
+  $('uploadFolderBtn').classList.remove('hidden');
   await loadFiles();
 }
 
@@ -672,28 +673,73 @@ $('batchDownloadBtn').onclick = async () => {
 
 // ---------- Upload ----------
 $('uploadBtn').onclick = () => $('fileInput').click();
-$('fileInput').onchange = e => { doUpload(Array.from(e.target.files)); e.target.value = ''; };
+$('uploadFolderBtn').onclick = () => $('folderInput').click();
+// 选择文件：普通文件用 name；webkitdirectory 选中的文件带 webkitRelativePath
+$('fileInput').onchange = e => {
+  const entries = Array.from(e.target.files).map(f => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+  doUpload(entries); e.target.value = '';
+};
+$('folderInput').onchange = e => {
+  const entries = Array.from(e.target.files).map(f => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+  doUpload(entries); e.target.value = '';
+};
 let dragDepth = 0;
 document.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('dropzone').classList.add('show'); });
 document.addEventListener('dragleave', e => { e.preventDefault(); dragDepth--; if (dragDepth <= 0) { dragDepth = 0; $('dropzone').classList.remove('show'); } });
 document.addEventListener('dragover', e => e.preventDefault());
-document.addEventListener('drop', e => {
+document.addEventListener('drop', async e => {
   e.preventDefault(); dragDepth = 0; $('dropzone').classList.remove('show');
-  if (state.admin || !e.dataTransfer.files.length) return;
-  doUpload(Array.from(e.dataTransfer.files));
+  if (state.admin) return;
+  const dt = e.dataTransfer;
+  if (!dt || !dt.items || !dt.items.length) return;
+  // 递归读取拖进来的目录树（webkitGetAsEntry 保留目录结构）
+  const entries = [];
+  const emptyDirs = [];
+  const readReader = reader => new Promise(resolve => {
+    const batch = [];
+    const pump = () => reader.readEntries(items => {
+      if (!items.length) return resolve(batch);
+      batch.push(...items);
+      pump();  // readEntries 每次最多返回 100 条，必须循环读到空
+    }, () => resolve(batch));
+    pump();
+  });
+  const walk = async (entry, prefix) => {
+    if (entry.isFile) {
+      const f = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      entries.push({ file: f, relPath: prefix + f.name });
+    } else if (entry.isDirectory) {
+      const dirRel = prefix + entry.name;
+      const children = await readReader(entry.createReader());
+      if (!children.length) { emptyDirs.push(dirRel); return; }
+      for (const child of children) await walk(child, dirRel + '/');
+    }
+  };
+  try {
+    const roots = Array.from(dt.items).map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+    for (const root of roots) await walk(root, '');
+  } catch (err) { toast('读取文件夹失败：' + err.message, true); return; }
+  if (!entries.length && !emptyDirs.length) return;
+  doUpload(entries, emptyDirs);
 });
 
-async function doUpload(files) {
-  if (!files.length) return;
+// entries: [{ file, relPath }]，emptyDirs: ['a/b/空目录', ...]
+async function doUpload(entries, emptyDirs = []) {
+  if (!entries.length && !emptyDirs.length) return;
   const fd = new FormData();
   fd.append('space', state.space);
   fd.append('groupId', state.groupId);
   fd.append('path', state.path.join('/'));
-  files.forEach(f => fd.append('files', f, f.name));
-  toast('正在上传 ' + files.length + ' 个文件…');
+  entries.forEach(({ file, relPath }) => {
+    fd.append('files', file, file.name);       // 上传用纯文件名，避免浏览器编码路径
+    fd.append('relPaths', relPath || file.name); // 目录层级单独传
+  });
+  emptyDirs.forEach(d => fd.append('emptyDirs', d));
+  const total = entries.length + emptyDirs.length;
+  toast('正在上传 ' + entries.length + ' 个文件' + (emptyDirs.length ? '、' + emptyDirs.length + ' 个空文件夹' : '') + '…');
   try {
     const res = await api('/api/upload', { method: 'POST', body: fd });
-    toast('上传完成 ' + res.count + ' 个文件');
+    toast('上传完成 ' + res.count + ' 个文件' + (emptyDirs.length ? '、' + emptyDirs.length + ' 个文件夹' : ''));
     loadFiles();
   } catch (e) { toast(e.message, true); }
 }
@@ -757,6 +803,7 @@ async function openTrash(mode, keepOwner) {
   $('dropzone').classList.remove('show');
   $('newFolderBtn').classList.add('hidden');
   $('uploadBtn').classList.add('hidden');
+  $('uploadFolderBtn').classList.add('hidden');
   $('trashNotice').innerHTML = mode === 'admin'
     ? '这里是<b>全站二次回收站</b>：用户 7 天内从个人垃圾站永久删除的文件会转入这里，只有管理员能看到。<b>不占用任何个人空间配额</b>，仅受磁盘容量限制；' + trashCfg.adminTtlDays + ' 天内未恢复将自动永久删除。'
     : '删除的文件先进入这里，<b>与个人空间共用同一配额</b>；' + trashCfg.personalTtlDays + ' 天未恢复将自动永久删除。入站 ' + trashCfg.manualToAdminDays + ' 天内执行"永久删除"的文件会转入管理员回收站（管理员可恢复）。';
@@ -890,6 +937,7 @@ async function openAdmin(which) {
   $('dropzone').classList.remove('show');
   $('newFolderBtn').classList.add('hidden');
   $('uploadBtn').classList.add('hidden');
+  $('uploadFolderBtn').classList.add('hidden');
   const ap = $('adminPanel');
   ap.classList.remove('hidden');
   ap.innerHTML = '<div class="admin-card">加载中…</div>';
