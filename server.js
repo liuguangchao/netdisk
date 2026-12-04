@@ -519,7 +519,7 @@ app.get('/api/files', authAsActor, (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024, files: 2000 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 * 1024, files: 2000 } });
 // 清洗相对路径：统一 / 分隔符，去掉开头 ./ 与首尾 /，拒绝空段与 . / ..（防目录穿越）
 function safeRelPath(raw) {
   const s = String(raw || '').replace(/\\/g, '/');

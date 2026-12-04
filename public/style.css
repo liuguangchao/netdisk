@@ -178,6 +178,13 @@ table.grid th { color: var(--muted); font-weight: 500; background: #fafbfc; }
 /* Toast & Modal */
 .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #1f2937; color: #fff; padding: 10px 20px; border-radius: 8px; z-index: 100; box-shadow: 0 6px 24px rgba(0,0,0,.2); }
 .toast.err { background: var(--danger); }
+/* 上传进度浮层 */
+.upload-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 101; }
+.upload-box { background: var(--panel); border-radius: 12px; width: 420px; max-width: 92vw; padding: 24px; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
+.upload-title { font-size: 15px; font-weight: 600; margin-bottom: 14px; color: var(--text); }
+.upload-bar { height: 10px; background: var(--line); border-radius: 6px; overflow: hidden; }
+.upload-bar-fill { height: 100%; width: 0%; background: var(--primary); border-radius: 6px; transition: width .15s linear; }
+.upload-pct { margin-top: 10px; font-size: 13px; color: var(--muted); text-align: right; }
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; z-index: 99; }
 .modal-box { background: var(--panel); border-radius: 12px; width: 480px; max-width: 92vw; padding: 24px; box-shadow: 0 12px 40px rgba(0,0,0,.2); }
 .modal-title { font-size: 17px; font-weight: 600; margin-bottom: 14px; }

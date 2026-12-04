@@ -109,6 +109,29 @@ async function api(url, opts = {}) {
   return data;
 }
 
+// 带上传进度的请求（fetch 无法监听上传进度，改用 XMLHttpRequest）
+// onProgress(0~1) 回调；返回 Promise，resolve 解析后的 JSON
+function apiUpload(fd, url, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url || '/api/upload');
+    xhr.setRequestHeader('X-Token', token);
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total, e.loaded, e.total);
+    };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else if (xhr.status === 401) { logoutLocal(); reject(new Error('登录已过期')); }
+      else reject(new Error(data.error || '上传失败（HTTP ' + xhr.status + '）'));
+    };
+    xhr.onerror = () => reject(new Error('网络错误，上传中断'));
+    xhr.onabort = () => reject(new Error('上传已取消'));
+    xhr.send(fd);
+  });
+}
+
 function logoutLocal() {
   token = ''; localStorage.removeItem('nd_token');
   $('appView').classList.add('hidden');
@@ -782,7 +805,17 @@ async function doUpload(entries, emptyDirs = []) {
       groups.get(dirRel).push({ file, name });
     });
 
-    toast('正在上传 ' + entries.length + ' 个文件…');
+    // 显示进度浮层，按字节聚合所有分组的整体进度
+    const totalBytes = entries.reduce((s, x) => s + (x.file.size || 0), 0);
+    let uploadedBytes = 0;
+    const overlay = $('uploadOverlay');
+    const fill = $('uploadBarFill');
+    const pct = $('uploadPct');
+    const title = $('uploadTitle');
+    title.textContent = '正在上传 ' + entries.length + ' 个文件（' + fmtSize(totalBytes) + '）';
+    fill.style.width = '0%'; pct.textContent = '0%';
+    overlay.classList.remove('hidden');
+
     let done = 0;
     for (const [dirRel, files] of groups) {
       const fd = new FormData();
@@ -790,12 +823,23 @@ async function doUpload(entries, emptyDirs = []) {
       fd.append('groupId', meta.groupId);
       fd.append('path', joinPath(dirRel));
       files.forEach(({ file, name }) => fd.append('files', file, name));
-      const res = await api('/api/upload', { method: 'POST', body: fd });
+      const groupBytes = files.reduce((s, x) => s + (x.file.size || 0), 0);
+      const res = await apiUpload(fd, '/api/upload', (ratio) => {
+        const overall = totalBytes ? (uploadedBytes + ratio * groupBytes) / totalBytes : 0;
+        fill.style.width = (overall * 100).toFixed(1) + '%';
+        pct.textContent = Math.round(overall * 100) + '%  ·  ' + fmtSize(uploadedBytes + ratio * groupBytes) + ' / ' + fmtSize(totalBytes);
+      });
+      uploadedBytes += groupBytes;
       done += res.count;
     }
+    fill.style.width = '100%'; pct.textContent = '100%';
+    overlay.classList.add('hidden');
     toast('上传完成 ' + done + ' 个文件' + (dirs.length ? '、' + dirs.length + ' 个文件夹' : ''));
     loadFiles();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    $('uploadOverlay').classList.add('hidden');
+    toast(e.message, true);
+  }
 }
 
 $('newFolderBtn').onclick = () => {
