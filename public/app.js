@@ -13,6 +13,12 @@ let allUsers = []; // 管理员可见的用户列表，供"查看他人空间/�
 const VIEW_KEY = 'nd_view';
 function saveView(v) { try { localStorage.setItem(VIEW_KEY, JSON.stringify(v)); } catch {} }
 function loadView() { try { return JSON.parse(localStorage.getItem(VIEW_KEY) || 'null'); } catch { return null; } }
+// 浏览器历史：每次进入目录/切换视图记一条，回退逐层恢复
+let suppressHistory = false;
+function pushHistory(v) {
+  if (suppressHistory) return;
+  try { history.pushState(Object.assign({ nd: 1 }, v), ''); } catch {}
+}
 
 function isImage(name) { return ['jpg','jpeg','png','gif','webp','bmp','svg'].includes((name.split('.').pop() || '').toLowerCase()); }
 // 列表缩略图只给小图加载：预览接口返回的是原图，大图（如 33MB 的海报.jpg）直接塞进
@@ -174,22 +180,32 @@ async function enterApp() {
     applySettings();
     // 恢复刷新前的视图；校验有效性，失效则回退个人空间
     const v = loadView();
-    const isAdmin = me && me.role === 'admin';
-    if (!v) { navigate('personal', ''); return; }
+    // 用初始视图替换当前历史条目，作为回退栈的基线（不额外压栈）
+    history.replaceState({ nd: 1, view: 'files', space: 'personal', groupId: '', path: [], ownerId: '' }, '');
+    await applyView(v);
+  } catch (err) { toast(err.message, true); }
+}
+
+// 按视图快照恢复界面；navigate/openTrash/openAdmin 内部会 push 历史，
+// 恢复（刷新或回退）时用 suppressHistory 抑制，避免污染回退栈。
+async function applyView(v) {
+  const isAdmin = me && me.role === 'admin';
+  suppressHistory = true;
+  try {
+    if (!v) { await navigate('personal', ''); return; }
     if (v.view === 'admin') {
-      if (isAdmin) openAdmin(v.which || 'users');
-      else navigate('personal', '');
+      if (isAdmin) await openAdmin(v.which || 'users');
+      else await navigate('personal', '');
     } else if (v.view === 'trash') {
-      if (v.mode === 'admin' && !isAdmin) navigate('personal', '');
-      else { state.ownerId = v.ownerId || ''; openTrash(v.mode || 'personal', true); }
+      if (v.mode === 'admin' && !isAdmin) await navigate('personal', '');
+      else { state.ownerId = v.ownerId || ''; await openTrash(v.mode || 'personal', true); }
     } else {
-      // 文件空间：校验空间/群组是否仍有效
       const space = v.space || 'personal';
       const gid = v.groupId || '';
-      if (space === 'group' && !groups.some(g => g.id === gid)) navigate('personal', '');
-      else navigate(space, gid, Array.isArray(v.path) ? v.path : [], v.ownerId || '');
+      if (space === 'group' && !groups.some(g => g.id === gid)) await navigate('personal', '');
+      else await navigate(space, gid, Array.isArray(v.path) ? v.path : [], v.ownerId || '');
     }
-  } catch (err) { toast(err.message, true); }
+  } finally { suppressHistory = false; }
 }
 
 function applySettings() {
@@ -303,7 +319,9 @@ async function navigate(space, gid, pathArr, ownerId) {
   state.path = pathArr || [];
   // 仅管理员在个人空间可指定 ownerId；离开个人空间自动清空
   state.ownerId = (space === 'personal' && me && me.role === 'admin' && ownerId) ? ownerId : '';
-  saveView({ view: 'files', space, groupId: state.groupId, path: state.path, ownerId: state.ownerId });
+  const snapshot = { view: 'files', space, groupId: state.groupId, path: state.path, ownerId: state.ownerId };
+  saveView(snapshot);
+  pushHistory(snapshot);
   // 顶部用户下拉：仅管理员在个人空间/个人垃圾站显示
   viewContext = (space === 'personal' && me && me.role === 'admin') ? 'space' : '';
   activeNav(space, state.groupId);
@@ -936,7 +954,9 @@ async function openTrash(mode, keepOwner) {
     viewContext = '';
     state.ownerId = '';
   }
-  saveView({ view: 'trash', mode, ownerId: state.ownerId });
+  const snapshot = { view: 'trash', mode, ownerId: state.ownerId };
+  saveView(snapshot);
+  pushHistory(snapshot);
   activeTrashNav(mode);
   await updateViewUserSelect();
   let trashTitle = mode === 'admin' ? '管理员回收站' : '我的垃圾站';
@@ -1076,7 +1096,9 @@ function adminHead(title) { return '<div class="admin-card"><h2>' + title + '</h
 async function openAdmin(which) {
   if (which === 'adminTrash') return openTrash('admin');
   state.admin = which;
-  saveView({ view: 'admin', which });
+  const snapshot = { view: 'admin', which };
+  saveView(snapshot);
+  pushHistory(snapshot);
   document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
   const navEl = document.querySelector('.nav-item[data-admin="' + which + '"]') ||
                 document.querySelector('.nav-item[data-account="' + which + '"]');
@@ -1325,6 +1347,13 @@ $('logoutBtn').onclick = async () => { try { await api('/api/logout', { method: 
 
 function escapeHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function escAttr(s) { return escapeHtml(s); }
+
+// 浏览器回退/前进：按历史快照恢复对应层级/视图
+window.addEventListener('popstate', e => {
+  if (!token || !$('appView') || $('appView').classList.contains('hidden')) return;  // 未登录不处理
+  const v = e.state && e.state.nd === 1 ? e.state : null;
+  applyView(v);
+});
 
 // boot
 if (token) enterApp();
