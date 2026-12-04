@@ -584,7 +584,7 @@ app.post('/api/mkdir', authAsActor, (req, res) => {
     const root = spaceRoot(space, req.user, groupId);
     const target = resolveSafe(root, path.join(rel, name));
     if (fs.existsSync(target)) return res.status(400).json({ error: '名称已存在' });
-    fs.mkdirSync(target, { recursive: false });
+    fs.mkdirSync(target, { recursive: true });
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });

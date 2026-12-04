@@ -724,22 +724,67 @@ document.addEventListener('drop', async e => {
 });
 
 // entries: [{ file, relPath }]，emptyDirs: ['a/b/空目录', ...]
+// 策略：先用 /api/mkdir 逐级把目录树建出来，再按目标目录分组上传文件。
+// 这样目录层级完全由 mkdir 保证，不依赖 upload 接口解析相对路径。
 async function doUpload(entries, emptyDirs = []) {
   if (!entries.length && !emptyDirs.length) return;
-  const fd = new FormData();
-  fd.append('space', state.space);
-  fd.append('groupId', state.groupId);
-  fd.append('path', state.path.join('/'));
-  entries.forEach(({ file, relPath }) => {
-    fd.append('files', file, file.name);       // 上传用纯文件名，避免浏览器编码路径
-    fd.append('relPaths', relPath || file.name); // 目录层级单独传
+  const basePath = state.path.join('/');
+  const meta = { space: state.space, groupId: state.groupId };
+  const joinPath = rel => (basePath ? basePath + '/' + rel : rel);
+
+  // 1. 收集所有需要创建的目录（从每个文件的相对路径提取父目录 + 空目录），按层级由浅到深
+  const dirSet = new Set();
+  entries.forEach(({ relPath }) => {
+    const parts = String(relPath || '').split('/');
+    parts.pop();
+    let acc = '';
+    for (const p of parts) {
+      if (!p || p === '.' || p === '..') continue;
+      acc = acc ? acc + '/' + p : p;
+      dirSet.add(acc);
+    }
   });
-  emptyDirs.forEach(d => fd.append('emptyDirs', d));
-  const total = entries.length + emptyDirs.length;
-  toast('正在上传 ' + entries.length + ' 个文件' + (emptyDirs.length ? '、' + emptyDirs.length + ' 个空文件夹' : '') + '…');
+  emptyDirs.forEach(d => String(d || '').split('/').filter(p => p && p !== '.' && p !== '..').forEach((p, i, arr) => {
+    dirSet.add(arr.slice(0, i + 1).join('/'));
+  }));
+  const dirs = Array.from(dirSet).sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
+
+  toast('正在创建 ' + dirs.length + ' 个文件夹…');
   try {
-    const res = await api('/api/upload', { method: 'POST', body: fd });
-    toast('上传完成 ' + res.count + ' 个文件' + (emptyDirs.length ? '、' + emptyDirs.length + ' 个文件夹' : ''));
+    for (const d of dirs) {
+      const idx = d.lastIndexOf('/');
+      const parentRel = idx >= 0 ? d.slice(0, idx) : '';
+      const name = idx >= 0 ? d.slice(idx + 1) : d;
+      try {
+        await api('/api/mkdir', { method: 'POST', body: { space: meta.space, groupId: meta.groupId, path: joinPath(parentRel), name } });
+      } catch (e) {
+        if (!/已存在/.test(e.message)) throw e;  // 目录已存在是正常的，跳过
+      }
+    }
+
+    // 2. 按目标目录分组文件，每组一次上传（path=目标目录，files 用纯文件名）
+    const groups = new Map();
+    entries.forEach(({ file, relPath }) => {
+      const s = String(relPath || file.name);
+      const idx = s.lastIndexOf('/');
+      const dirRel = idx >= 0 ? s.slice(0, idx) : '';
+      const name = idx >= 0 ? s.slice(idx + 1) : s;
+      if (!groups.has(dirRel)) groups.set(dirRel, []);
+      groups.get(dirRel).push({ file, name });
+    });
+
+    toast('正在上传 ' + entries.length + ' 个文件…');
+    let done = 0;
+    for (const [dirRel, files] of groups) {
+      const fd = new FormData();
+      fd.append('space', meta.space);
+      fd.append('groupId', meta.groupId);
+      fd.append('path', joinPath(dirRel));
+      files.forEach(({ file, name }) => fd.append('files', file, name));
+      const res = await api('/api/upload', { method: 'POST', body: fd });
+      done += res.count;
+    }
+    toast('上传完成 ' + done + ' 个文件' + (dirs.length ? '、' + dirs.length + ' 个文件夹' : ''));
     loadFiles();
   } catch (e) { toast(e.message, true); }
 }
