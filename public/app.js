@@ -318,7 +318,7 @@ async function loadFiles() {
       row.innerHTML =
         '<div class="fsel"><input type="checkbox" class="row-check"></div>' +
         '<div class="fname">' + thumb + '<span class="txt">' + escapeHtml(it.name) + '</span></div>' +
-        '<div class="fsize">' + (isDir ? '—' : fmtSize(it.size)) + '</div>' +
+        '<div class="fsize">' + fmtSize(it.size) + '</div>' +
         '<div class="ftime">' + fmtTime(it.mtime) + '</div>' +
         '<div class="fops">' + ops.join('') + '</div>';
       const cb = row.querySelector('.row-check');

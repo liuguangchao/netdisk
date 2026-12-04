@@ -507,7 +507,9 @@ app.get('/api/files', authAsActor, (req, res) => {
     const items = fs.readdirSync(target, { withFileTypes: true }).map(e => {
       const full = path.join(target, e.name);
       const st = fs.statSync(full);
-      return { name: e.name, type: e.isDirectory() ? 'dir' : 'file', size: st.size, mtime: st.mtimeMs };
+      // 文件夹返回其下所有文件的实际总大小（递归），前端才能展示目录大小
+      const size = e.isDirectory() ? dirSize(full) : st.size;
+      return { name: e.name, type: e.isDirectory() ? 'dir' : 'file', size, mtime: st.mtimeMs };
     });
     items.sort((a, b) => {
       if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
