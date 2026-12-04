@@ -10,6 +10,15 @@ let selected = new Set();
 let allUsers = []; // 管理员可见的用户列表，供"查看他人空间/垃圾站"下拉使用
 
 function isImage(name) { return ['jpg','jpeg','png','gif','webp','bmp','svg'].includes((name.split('.').pop() || '').toLowerCase()); }
+// 列表缩略图只给小图加载：预览接口返回的是原图，大图（如 33MB 的海报.jpg）直接塞进
+// <img> 会让浏览器同时下载并解码几十张原图，页面卡死。超过阈值的改用图标，点开才看原图。
+const THUMB_MAX_BYTES = 2 * 1024 * 1024;   // 2MB
+function thumbHtml(name, size, url) {
+  if (isImage(name) && size <= THUMB_MAX_BYTES) {
+    return '<img class="thumb" src="' + url + '" alt="" loading="lazy" decoding="async">';
+  }
+  return '<span class="fico">' + (isImage(name) ? '🖼️' : fileIcon(name)) + '</span>';
+}
 function isPreviewable(name) {
   return ['jpg','jpeg','png','gif','webp','bmp','svg','mp4','webm','ogg','mov','mkv','mp3','wav','flac','aac','m4a',
     'pdf','txt','md','csv','json','xml','log','ini','yaml','yml','html','htm',
@@ -303,9 +312,9 @@ async function loadFiles() {
       if (!isDir) ops.push('<button class="link-btn" data-act="dl" data-path="' + escAttr(p) + '">下载</button>');
       ops.push('<button class="link-btn" data-act="rename" data-path="' + escAttr(p) + '">重命名</button>');
       if (data.del) ops.push('<button class="link-btn danger" data-act="del" data-path="' + escAttr(p) + '">删除</button>');
-      const thumb = (!isDir && isImage(it.name))
-        ? '<img class="thumb" src="' + previewUrl(p) + '" alt="">'
-        : '<span class="fico">' + (isDir ? '📁' : fileIcon(it.name)) + '</span>';
+      const thumb = isDir
+        ? '<span class="fico">📁</span>'
+        : thumbHtml(it.name, it.size, previewUrl(p));
       row.innerHTML =
         '<div class="fsel"><input type="checkbox" class="row-check"></div>' +
         '<div class="fname">' + thumb + '<span class="txt">' + escapeHtml(it.name) + '</span></div>' +
@@ -880,9 +889,9 @@ async function loadTrash() {
       if (it.kind === 'file') ops.push('<a class="link-btn" href="' + trashDownloadUrl(it.id) + '">下载</a>');
       ops.push('<button class="link-btn" data-act="restore" data-id="' + escAttr(it.id) + '">恢复</button>');
       ops.push('<button class="link-btn danger" data-act="purge" data-id="' + escAttr(it.id) + '">永久删除</button>');
-      const thumb = (it.kind === 'file' && isImage(it.name))
-        ? '<img class="thumb" src="' + trashPreviewUrl(it.id) + '" alt="">'
-        : '<span class="fico">' + (it.kind === 'dir' ? '📁' : fileIcon(it.name)) + '</span>';
+      const thumb = it.kind === 'dir'
+        ? '<span class="fico">📁</span>'
+        : thumbHtml(it.name, it.size, trashPreviewUrl(it.id));
       row.innerHTML =
         '<div class="fsel"><input type="checkbox" class="row-check"></div>' +
         '<div class="fname">' + thumb + '<span class="txt">' + escapeHtml(it.name) + '</span></div>' +
